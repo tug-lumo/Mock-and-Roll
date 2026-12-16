@@ -70,6 +70,7 @@
 
   /* View switch: the one control a newcomer needs first */
   .seg { display: inline-flex; padding: 3px; gap: 2px; background: #0e1314; border: 1px solid var(--line); border-radius: 9px; }
+  .seg.wrap { flex-wrap: wrap; }
   .seg button { border: 0; background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 7px; display: inline-flex; align-items: center; gap: 7px; font-weight: 550; }
   .seg button svg { width: 16px; height: 16px; }
   .seg button:hover { color: var(--text); background: var(--panel2); }
@@ -1930,7 +1931,7 @@
     // Seated in a car is low: feet on the floor (y), crown about 3.6–4' above it, under the roof
     // (opt.roof when the overall height includes a light bar etc.).
     const roof = opt.roof || H;
-    const left = -front, dz = 0.22 * W, figH = Math.max(3.1, Math.min(4.0, 0.72 * roof)), y = Math.max(0.5, (opt.y != null ? opt.y : 0.14) * roof);
+    const left = -front, dz = (opt.dz != null ? opt.dz : 0.22) * W, figH = Math.max(3.1, Math.min(4.0, 0.72 * roof)), y = Math.max(0.5, (opt.y != null ? opt.y : 0.14) * roof);
     const rot = front === -1 ? -90 : 90, fx = front * (opt.fx != null ? opt.fx : 0.08) * L, rx = -front * (opt.rx != null ? opt.rx : 0.17) * L;
     const drv = (rhd ? -1 : 1) * left * dz;
     const all = [
@@ -2173,6 +2174,18 @@
       { assetId: "v_panel_van", name: "Panel van", category: "vehicle", prepped: true, car: { front: -1, fx: 0.27, y: 0.3, seats: ["driver", "passenger"] }, lengthFt: 16.4, widthFt: 7.47, heightFt: 6.25, model: "assets/vehicles/panel-van.glb" },
       { assetId: "v_military_utility", name: "Military utility (Humvee-size)", category: "vehicle", prepped: true, car: { front: -1, fx: 0.04, rx: 0.16, y: 0.28 }, lengthFt: 15.6, widthFt: 7.91, heightFt: 6.48, model: "assets/vehicles/military-utility.glb" },
       { assetId: "v_monster_truck", name: "Monster truck", category: "vehicle", prepped: true, lengthFt: 17.0, widthFt: 8.26, heightFt: 8.08, model: "assets/vehicles/monster-truck.glb" },
+      // M.O.M., the Q-Tech Series One picture car ("Murder Car"): built by tools/mom/build_mom.py (Blender), one
+      // model per story state. Seats from the build (front H-point ~0.05 m ahead of centre, rear ~1.05 m behind,
+      // 0.40-0.42 m off the centre line, cabin floor 0.34 m); roof 1.60 m without the rails.
+      { assetId: "v_mom", name: "M.O.M. (Q-Tech Series One)", category: "vehicle", prepped: true, car: { front: -1, fx: 0.01, rx: 0.22, y: 0.21, dz: 0.18, roof: 5.25 },
+        lengthFt: 15.77, widthFt: 7.41, heightFt: 5.51, model: "assets/vehicles/mom/mom_clean.glb",
+        variants: [
+          { variant: "clean", name: "Clean", model: "assets/vehicles/mom/mom_clean.glb" },
+          { variant: "bloodied", name: "Bloodied", model: "assets/vehicles/mom/mom_bloodied.glb" },
+          { variant: "hood_crumpled", name: "Hood crumpled", model: "assets/vehicles/mom/mom_hood_crumpled.glb" },
+          { variant: "hood_off_windshield_out", name: "Hood off, windshield out", model: "assets/vehicles/mom/mom_hood_off_windshield_out.glb" },
+          { variant: "burning", name: "Burning", model: "assets/vehicles/mom/mom_burning.glb" }
+        ] },
       { assetId: "v_light_aircraft", name: "Light aircraft (Cessna-size)", category: "vehicle", prepped: true, lengthFt: 27.2, widthFt: 29.04, heightFt: 10.88, model: "assets/vehicles/light-aircraft.glb" },
       { assetId: "sedan_generic", name: "Sedan (generic)", category: "vehicle", car: { front: -1 }, lengthFt: 15, widthFt: 6, heightFt: 5, model: "assets/sedan_generic.glb",
         // Local frame: car faces -X (front seats forward of center), left-hand drive so driver is +Z.
@@ -3217,7 +3230,9 @@
   function buildLibraryVehicle(entry, pa) {
     const g = buildBox({ lengthFt: entry.lengthFt, widthFt: entry.widthFt, heightFt: entry.heightFt }, 0x7a8494);
     g.traverse(o => { if (o.isMesh) { o.material.transparent = true; o.material.opacity = 0.35; o.material.depthWrite = false; } });
-    loadModelUrl(entry.model).then(tpl => {
+    // A car with variants (M.O.M.'s damage states) keeps one model per variant.
+    const v = entry.variants && (entry.variants.find(x => x.variant === (pa && pa.variant)) || entry.variants[0]);
+    loadModelUrl((v && v.model) || entry.model).then(tpl => {
       if (!tpl || !g.parent) return;
       const m = tpl.clone(true);
       m.traverse(n => { n.userData.sharedModel = true; });
@@ -7039,7 +7054,7 @@
         fieldHTML("rot", "Turn (°)", cur.rotationDeg || 0, true) +
         (isStageDeck ? fieldHTML("deckL", "Length", toDisplay(cur.lengthFt)) + fieldHTML("deckW", "Width", toDisplay(cur.widthFt)) : ""), true) +
       doorsHTML(cur) +
-      platformHTML(cur) + railingHTML(cur) + lowerPanelHTML(cur) +
+      platformHTML(cur) + carStateHTML(cur) + railingHTML(cur) + lowerPanelHTML(cur) +
       (selected.kind === "placed" && cur.assetId === "setFlat" ? flatWallHTML(cur) + grpHTML("paint", "Paint", escapeHtml(paintName(cur.paint)), paintHTML(cur), true) : "") +
       (selected.kind === "placed" && isRinkPa(cur) ? rinkHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "cedarPost" ? cedarHTML(cur) : "") +
@@ -7213,6 +7228,14 @@
       ' tabindex="' + (cur === f[0] ? 0 : -1) + '" style="--c:' + f[0] + ';--k:' + (lumaOf(f[0]) < 0.45 ? "#fff" : "#0e1013") + '"><svg><use href="#i-check"/></svg></button>').join("") + '</div>' +
       '<div class="field"><label for="paintCustom">Custom colour</label><input type="color" id="paintCustom" value="' + cur + '" style="width:60px;height:30px;padding:2px"></div>';
   }
+  // A library car that ships several models (M.O.M.: clean, bloodied, crumpled hood, ...): pick one.
+  function carStateHTML(pa) {
+    const e = selected.kind === "placed" && catalogEntry(pa.assetId);
+    if (!e || e.category !== "vehicle" || !e.prepped || !e.variants) return "";
+    const cur = (e.variants.find(v => v.variant === pa.variant) || e.variants[0]).variant;
+    return '<div class="rowSeg"><span id="carStateLbl">State</span><div class="seg wrap" role="group" aria-labelledby="carStateLbl">' +
+      e.variants.map(v => '<button data-carstate="' + v.variant + '" class="' + (v.variant === cur ? "active" : "") + '" aria-pressed="' + (v.variant === cur) + '">' + escapeHtml(v.name) + '</button>').join("") + '</div></div>';
+  }
   function platformHTML(pa) {
     const e = selected.kind === "placed" && catalogEntry(pa.assetId);
     if (!e || !e.platform) return "";
@@ -7298,6 +7321,7 @@
   function wirePlatformFields() {
     const redo = fn => { const pa = cfgForSelected(); if (!pa) return; const uid = pa._uid; fn(pa); rebuildPlaced(); reselectUid(uid); scheduleAutosave(); };
     document.querySelectorAll("#inspectorBody [data-plat]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.variant = b.dataset.plat; })));
+    document.querySelectorAll("#inspectorBody [data-carstate]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.variant = b.dataset.carstate; })));
     const fl = document.getElementById("flatL"), fh = document.getElementById("flatH"), fdk = document.getElementById("flatDeck");
     if (fl) fl.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(fl.value) || 4)), 1, 120); }));
     if (fh) fh.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(fh.value) || 10)), 2, 30); }));
