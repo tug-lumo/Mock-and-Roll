@@ -2127,6 +2127,11 @@
       // or flown (pa.lengthFt / pa.heightFt / pa.chroma "green"|"blue" / pa.tiltDeg / pa.elevFt = lowest edge).
       { assetId: "chromaPanel", name: "Chroma screen", category: "set-wall", lengthFt: 8, widthFt: 1 / 12, heightFt: 8, settles: true,
         libSub: "any size · green or blue" },
+      // Ice rink dasher boards: 48" (to the top of the cap) by default, no glass; see buildDasherBoard.
+      { assetId: "dasherStraight", name: "Dasher boards · straight", category: "ice-rink", rink: true, lengthFt: 8, widthFt: 0.375, heightFt: 4, settles: true,
+        libSub: "any length · 48″ high" },
+      { assetId: "dasherCurve", name: "Dasher boards · curve", category: "ice-rink", rink: true, rinkCurve: true, radiusFt: 20, sweepDeg: 90, widthFt: 0.375, heightFt: 4, settles: true,
+        libSub: "any radius & angle · 48″ high" },
       { assetId: "cornerPillar", name: "Glass Wall Corner Piece", category: "glass-wall", parentSet: "glassPropWalls",
         lengthFt: 4, widthFt: 4, heightFt: 10, deck: { lengthFt: 4, widthFt: 4, heightFt: 2 },
         dualMaterial: { front: "glass/frame", reverse: "brick", note: "one object — inner-corner faces read as frame, the outward reverse is a brick facade" },
@@ -4752,6 +4757,7 @@
   const LIB_CATS = [
     { key: "set-wall", label: "Set walls" },
     { key: "glass-wall", label: "Glass walls" },
+    { key: "ice-rink", label: "Ice rink" },
     { key: "set-piece", label: "Set pieces", also: ["set"] },
     { key: "vehicle", label: "Vehicles", also: ["aircraft"] },
     { key: "human", label: "People", also: ["person"] }
@@ -5511,6 +5517,129 @@
     g.add(m);
     return g;
   }
+  // Ice rink dasher boards (photos: Documents/Ice Rink/Boards): a white HDPE face on an aluminium frame, a
+  // coloured kick plate along the bottom and a rounded cap rail on top; no protective glass. The rink (ice)
+  // side faces local -Z. Straight: pa.lengthFt. Curve: pa.radiusFt (to the rink face) and pa.sweepDeg, concave
+  // to the rink, centred on its own box. Both: pa.heightFt (floor to top of cap), pa.kick / pa.rail colours,
+  // pa.backSkin (white spectator side; off shows the frame).
+  const RINK_COLS = [["#f2c200", "Yellow"], ["#1f4fc9", "Blue"], ["#c8202a", "Red"], ["#1e8a3a", "Green"], ["#1d2124", "Black"], ["#f2f3f0", "White"]];
+  const RINK = { T: 0.375, face: 0.04, kickT: 0.04, kickH: 10 / 12, capW: 0.55, capH: 0.2, post: 0.16, bay: 4, seam: 8 };
+  function rinkDims(entry, pa) {
+    pa = pa || {};
+    return { curve: !!entry.rinkCurve, L: clamp(+pa.lengthFt || entry.lengthFt || 8, 0.5, 200), H: clamp(+pa.heightFt || entry.heightFt || 4, 1, 12),
+             R: clamp(+pa.radiusFt || entry.radiusFt || 20, 1, 200), sweep: clamp(+pa.sweepDeg || entry.sweepDeg || 90, 5, 180),
+             kick: pa.kick || RINK_COLS[0][0], rail: pa.rail || RINK_COLS[1][0], back: pa.backSkin !== false, T: RINK.T };
+  }
+  // The run in the piece's own plan: at(s, o) = the point a fraction s along it, o ft out from the rink face
+  // (negative = onto the ice); ang(s) = the run's turn there (0 along +X).
+  function rinkPath(d) {
+    if (!d.curve) return { len: d.L, at: (s, o) => [-d.L / 2 + s * d.L, -d.T / 2 + o], ang: () => 0 };
+    const a = degToRad(d.sweep), cz = -(d.R * Math.cos(a / 2) + d.R + d.T) / 2;
+    return { len: d.R * a, at: (s, o) => { const p = -a / 2 + s * a, r = d.R + o; return [r * Math.sin(p), cz + r * Math.cos(p)]; }, ang: s => -a / 2 + s * a };
+  }
+  // Facets on a curve: few enough to stay low-poly, enough that a chord sags under ~1/8" (so the posts
+  // stay inside the skins).
+  function rinkSegs(d) {
+    if (!d.curve) return 1;
+    return clamp(Math.ceil(degToRad(d.sweep) / (2 * Math.acos(1 - 0.01 / (d.R + d.T)))), Math.max(3, Math.ceil(d.sweep / 7.5)), 96);
+  }
+  // A band the whole length of the run, o0..o1 out from the face, y0..y1 up.
+  function rinkBand(d, P, o0, o1, y0, y1, mat) {
+    let geo;
+    if (!d.curve) { geo = new THREE.BoxGeometry(d.L, y1 - y0, o1 - o0); geo.translate(0, (y0 + y1) / 2, P.at(0.5, (o0 + o1) / 2)[1]); }
+    else {
+      const n = rinkSegs(d), pts = [];
+      for (let i = 0; i <= n; i++) pts.push(P.at(i / n, o1));
+      for (let i = n; i >= 0; i--) pts.push(P.at(i / n, o0));
+      geo = new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(q => new THREE.Vector2(q[0], -q[1]))), { depth: y1 - y0, bevelEnabled: false });
+      geo.rotateX(-Math.PI / 2); geo.translate(0, y0, 0);   // shape y = -z, extruded upward
+    }
+    return new THREE.Mesh(geo, mat);
+  }
+  // A short upright block at fraction s, square to the run.
+  function rinkBlock(P, s, w, o0, o1, y0, y1, mat) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, y1 - y0, o1 - o0), mat), q = P.at(s, (o0 + o1) / 2);
+    m.position.set(q[0], (y0 + y1) / 2, q[1]); m.rotation.y = P.ang(s); return m;
+  }
+  function buildDasherBoard(entry, pa) {
+    const d = rinkDims(entry, pa), P = rinkPath(d), H = d.H, T = d.T, F = RINK.face;
+    const g = new THREE.Group(); g.userData.baseY = 0;
+    const white = new THREE.MeshStandardMaterial({ color: 0xf2f3f0, roughness: 0.45 });
+    const frame = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, roughness: 0.5, metalness: 0.4 });
+    const seam = new THREE.MeshStandardMaterial({ color: 0xc4c8cc, roughness: 0.6 });
+    const kick = new THREE.MeshStandardMaterial({ color: parseInt(d.kick.slice(1), 16), roughness: 0.5 });
+    const rail = new THREE.MeshStandardMaterial({ color: parseInt(d.rail.slice(1), 16), roughness: 0.4 });
+    const kH = Math.min(RINK.kickH, H * 0.35), capY = H - RINK.capH, ov = (RINK.capW - T) / 2, inner = d.back ? T - F : T;
+    g.add(rinkBand(d, P, 0, F, 0, capY, white));                         // rink face
+    g.add(rinkBand(d, P, -RINK.kickT, 0, 0, kH, kick));                  // kick plate, proud of the face
+    if (d.back) g.add(rinkBand(d, P, T - F, T, 0, capY, white));         // spectator side
+    g.add(rinkBand(d, P, F, inner, 0, 0.2, frame));                      // bottom sill + mid rail
+    g.add(rinkBand(d, P, F, inner, capY / 2 - 0.08, capY / 2 + 0.08, frame));
+    const nb = Math.max(1, Math.round(P.len / RINK.bay)), e = Math.min(0.5, RINK.post / 2 / P.len);
+    for (let i = 0; i <= nb; i++) g.add(rinkBlock(P, clamp(i / nb, e, 1 - e), RINK.post, F, inner, 0.2, capY, frame));   // posts, both ends + ~4' apart
+    const ns = Math.round(P.len / RINK.seam);                            // panel seams on the face, ~8' apart
+    for (let i = 1; i < ns; i++) g.add(rinkBlock(P, i / ns, 0.03, -0.006, 0.002, kH, capY, seam));
+    g.add(rinkBand(d, P, -ov, T + ov, capY, H - 0.06, rail));            // cap rail, rounded off on top
+    g.add(rinkBand(d, P, -ov + 0.05, T + ov - 0.05, H - 0.06, H, rail));
+    return g;
+  }
+  // A board's two ends in its own plan: the point on the rink face and the way the run carries on out of that
+  // end. hand says which side the ice is on, so ends only join ice side to ice side.
+  function rinkEnds(d) {
+    const P = rinkPath(d);
+    return [0, 1].map(s => { const t = P.ang(s), k = s ? 1 : -1; return { s: s, p: P.at(s, 0), out: [k * Math.cos(t), -k * Math.sin(t)], hand: s ? -1 : 1 }; });
+  }
+  function rinkEndsWorld(pa) {
+    const e = catalogEntry(pa.assetId), ry = degToRad(pa.rotationDeg || 0), c = Math.cos(ry), s = Math.sin(ry);
+    return rinkEnds(rinkDims(e, pa)).map(n => ({ s: n.s, hand: n.hand, local: n,
+      p: [pa.x + n.p[0] * c + n.p[1] * s, pa.z - n.p[0] * s + n.p[1] * c], out: [n.out[0] * c + n.out[1] * s, -n.out[0] * s + n.out[1] * c] }));
+  }
+  // Turn and move pa so its end `a` (local) meets world end b, running on from it.
+  function rinkPlaceAt(pa, a, b) {
+    const deg = normDeg(radToDeg(Math.atan2(a.out[1], a.out[0]) - Math.atan2(-b.out[1], -b.out[0]))), ry = degToRad(deg), c = Math.cos(ry), s = Math.sin(ry);
+    pa.rotationDeg = deg;
+    pa.x = Math.round((b.p[0] - (a.p[0] * c + a.p[1] * s)) * 1000) / 1000;
+    pa.z = Math.round((b.p[1] - (-a.p[0] * s + a.p[1] * c)) * 1000) / 1000;
+  }
+  const isRinkPa = pa => { const e = pa && catalogEntry(pa.assetId); return !!(e && e.rink); };
+  // Snap the board to the nearest free end of another board (Join), or add the next piece on its open end.
+  function joinRinkBoard(pa) {
+    let best = null;
+    const mine = rinkEndsWorld(pa);
+    config.placedAssets.forEach(o => {
+      if (o === pa || !isRinkPa(o)) return;
+      rinkEndsWorld(o).forEach(b => mine.forEach(a => {
+        if (a.hand === b.hand) return;
+        const dist = Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]);
+        if (!best || dist < best.dist) best = { dist: dist, a: a, b: b, o: o };
+      }));
+    });
+    if (!best) return null;
+    rinkPlaceAt(pa, best.a.local, best.b);
+    return best.o;
+  }
+  function rinkEndTaken(w, self) {
+    return config.placedAssets.some(o => o !== self && isRinkPa(o) && rinkEndsWorld(o).some(b => b.hand !== w.hand && Math.hypot(b.p[0] - w.p[0], b.p[1] - w.p[1]) < 0.1));
+  }
+  function addNextRinkBoard(pa, assetId) {
+    const ends = rinkEndsWorld(pa), free = ends.filter(w => !rinkEndTaken(w, pa)), at = free.find(w => w.s === 1) || free[0];
+    if (!at) { toast("Both ends of this board are already joined"); return; }
+    const nu = { assetId: assetId, x: 0, z: 0, rotationDeg: 0, heightFt: rinkDims(catalogEntry(pa.assetId), pa).H };
+    ["kick", "rail", "backSkin"].forEach(k => { if (pa[k] != null) nu[k] = pa[k]; });
+    if (assetId === pa.assetId) ["lengthFt", "radiusFt", "sweepDeg"].forEach(k => { if (pa[k] != null) nu[k] = pa[k]; });
+    const ne = rinkEnds(rinkDims(catalogEntry(assetId), nu)).find(n => n.hand !== at.hand);
+    rinkPlaceAt(nu, ne, at);
+    config.placedAssets.push(nu);
+    rebuildPlaced(); reselectUid(nu._uid); scheduleAutosave();
+    toast("Added " + catalogEntry(assetId).name.toLowerCase() + " on the open end");
+  }
+  // Plan outline (own frame) of a board, cap rail included: a rectangle, or the ring sector of a curve.
+  function rinkOutline(d) {
+    const P = rinkPath(d), ov = (RINK.capW - d.T) / 2, n = rinkSegs(d), out = [];
+    for (let i = 0; i <= n; i++) out.push(P.at(i / n, d.T + ov));
+    for (let i = n; i >= 0; i--) out.push(P.at(i / n, -ov));
+    return out;
+  }
   function buildSetFlat(entry, pa) {
     pa = pa || {};
     const fd = flatDims(entry, pa), L = fd.L, H = fd.H, D = fd.D;
@@ -5954,6 +6083,8 @@
       g = buildSetFlat(entry, pa);
     } else if (entry.assetId === "chromaPanel") {
       g = buildChromaPanel(entry, pa);
+    } else if (entry.rink) {
+      g = buildDasherBoard(entry, pa);
     } else if (entry.assetId === "glassWall") {
       g = buildGlassWall(entry, pa);
     } else if (entry.assetId === "cornerPillar") {
@@ -6859,6 +6990,7 @@
       doorsHTML(cur) +
       platformHTML(cur) + railingHTML(cur) + lowerPanelHTML(cur) +
       (selected.kind === "placed" && cur.assetId === "setFlat" ? flatWallHTML(cur) + grpHTML("paint", "Paint", escapeHtml(paintName(cur.paint)), paintHTML(cur), true) : "") +
+      (selected.kind === "placed" && isRinkPa(cur) ? rinkHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "chromaPanel" ? chromaHTML(cur) +
         grpHTML("place", "Height off floor", cur.elevFt == null || cur.elevFt === "" ? "on the floor" : fmtLen(+cur.elevFt), placementHTML(cur, true), true) : "") +
       (isPerson ? grpHTML("role", "Role", escapeHtml(cur.role ? cur.role.name || roleColorName(cur.role.color) : "Background"), roleHTML(cur), true) : "") +
@@ -7057,6 +7189,28 @@
       fieldHTML("chromaL", "Width", toDisplay(d.L)) + fieldHTML("chromaH", "Height", toDisplay(d.H)) + fieldHTML("chromaTilt", "Tilt back (°)", d.tilt, true) +
       '<div class="hint">' + fmtLen(d.T) + ' thick. Tilt 0° stands upright; 90° lies flat, for an overhead.</div>', true);
   }
+  function rinkHTML(pa) {
+    const e = catalogEntry(pa.assetId), d = rinkDims(e, pa), arc = d.R * degToRad(d.sweep);
+    const sws = (k, cur, label) => '<div class="field"><label>' + label + '</label></div><div class="roles" role="radiogroup" aria-label="' + label + '">' +
+      RINK_COLS.map(f => '<button class="roleSw" role="radio" data-rink' + k + '="' + f[0] + '" aria-checked="' + (cur === f[0]) + '" aria-label="' + f[1] + '" title="' + f[1] + '"' +
+        ' tabindex="' + (cur === f[0] ? 0 : -1) + '" style="--c:' + f[0] + ';--k:' + (lumaOf(f[0]) < 0.45 ? "#fff" : "#0e1013") + '"><svg><use href="#i-check"/></svg></button>').join("") + '</div>';
+    const colName = c => (RINK_COLS.find(f => f[0] === c) || [0, "custom"])[1].toLowerCase();
+    let size;
+    if (d.curve) size = '<div class="rowSeg"><span id="rinkSwLbl">Angle</span><div class="seg" role="group" aria-labelledby="rinkSwLbl">' +
+        [45, 90].map(a => '<button data-rinksweep="' + a + '" class="' + (d.sweep === a ? "active" : "") + '" aria-pressed="' + (d.sweep === a) + '">' + a + '°</button>').join("") + '</div></div>' +
+      fieldHTML("rinkR", "Radius (to the ice face)", toDisplay(d.R)) + fieldHTML("rinkSweep", "Angle (°)", d.sweep, true) + fieldHTML("rinkH", "Height", toDisplay(d.H)) +
+      '<div class="hint">' + fmtLen(round2(arc)) + ' of board along the ice face. Two 90° curves make one end of a rink.</div>';
+    else size = fieldHTML("rinkL", "Length", toDisplay(d.L)) + fieldHTML("rinkH", "Height", toDisplay(d.H));
+    return grpHTML("rink", "Boards", (d.curve ? d.sweep + "° · " + fmtLen(d.R) + " radius" : fmtLen(d.L)) + " × " + fmtLen(d.H), size +
+        '<div class="hint">Height runs from the floor to the top of the cap rail. The ice side has the kick plate.</div>', true) +
+      grpHTML("rinkJoin", "Join", "",
+        '<div class="inl" style="gap:6px;flex-wrap:wrap"><button id="rinkJoin" class="ghost">Join to nearest board</button>' +
+        '<button id="rinkAddS" class="ghost">+ Straight</button><button id="rinkAddC" class="ghost">+ Curve</button></div>' +
+        '<div class="hint">Join turns and slides this board so one end meets the closest free end of another, ice side to ice side. + adds the next piece on an open end, in the same height and colours.</div>', true) +
+      grpHTML("rinkCol", "Colours", "kick " + colName(d.kick) + " · rail " + colName(d.rail),
+        sws("kick", d.kick, "Kick plate") + sws("rail", d.rail, "Cap rail") +
+        '<label class="setToggle"><input type="checkbox" id="rinkBack" ' + (d.back ? "checked" : "") + '><span>White spectator side (off shows the frame)</span></label>');
+  }
   function lowerPanelHTML(pa) {
     if (selected.kind !== "placed" || pa.assetId !== "glassWall") return "";
     const lp = pa.lowerPanel || {}, side = lp.side || "", fin = lp.finish || FLAT_PAINTS[0][0];
@@ -7094,6 +7248,19 @@
     if (ch) ch.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(ch.value) || 8)), 0.25, 100); }));
     if (ct) ct.addEventListener("change", () => redo(pa => { pa.tiltDeg = clamp(Math.round(parseFloat(ct.value) || 0), 0, 90); }));
     document.querySelectorAll("#inspectorBody .paintSw").forEach(b => b.addEventListener("click", () => redo(pa => { pa.paint = b.dataset.c; })));
+    // Dasher boards
+    const rL = document.getElementById("rinkL"), rH = document.getElementById("rinkH"), rR = document.getElementById("rinkR"), rS = document.getElementById("rinkSweep"), rB = document.getElementById("rinkBack");
+    if (rL) rL.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(rL.value) || 8)), 0.5, 200); }));
+    if (rH) rH.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(rH.value) || 4)), 1, 12); }));
+    if (rR) rR.addEventListener("change", () => redo(pa => { pa.radiusFt = clamp(round2(fromDisplay(parseFloat(rR.value) || 20)), 1, 200); }));
+    if (rS) rS.addEventListener("change", () => redo(pa => { pa.sweepDeg = clamp(round2(parseFloat(rS.value) || 90), 5, 180); }));
+    if (rB) rB.addEventListener("change", () => redo(pa => { pa.backSkin = rB.checked; }));
+    document.querySelectorAll("#inspectorBody [data-rinksweep]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.sweepDeg = +b.dataset.rinksweep; })));
+    document.querySelectorAll("#inspectorBody [data-rinkkick]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.kick = b.dataset.rinkkick; })));
+    document.querySelectorAll("#inspectorBody [data-rinkrail]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.rail = b.dataset.rinkrail; })));
+    const rj = document.getElementById("rinkJoin");
+    if (rj) rj.addEventListener("click", () => { let o = null; redo(pa => { o = joinRinkBoard(pa); }); toast(o ? "Joined to the nearest board end" : "No other boards to join to"); });
+    [["rinkAddS", "dasherStraight"], ["rinkAddC", "dasherCurve"]].forEach(([id, a]) => { const b = document.getElementById(id); if (b) b.addEventListener("click", () => { const pa = cfgForSelected(); if (pa) addNextRinkBoard(pa, a); }); });
     // Glass wall lower panel: which side (the finish is kept while it's off), and its finish
     document.querySelectorAll("#inspectorBody [data-lpside]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.lowerPanel = Object.assign({ finish: FLAT_PAINTS[0][0] }, pa.lowerPanel, { side: b.dataset.lpside }); })));
     document.querySelectorAll("#inspectorBody [data-lpf]").forEach(b => b.addEventListener("click", () => redo(pa => { if (pa.lowerPanel) pa.lowerPanel.finish = b.dataset.lpf; })));
@@ -7654,6 +7821,11 @@
       const d = platformDims(e, pa);
       return "Deck " + fmtLen(d.W) + " across × " + fmtLen(d.L) + " along the track × " + fmtLen(PLATFORM.deckH) +
         (pa.columns === false ? "<br>no columns" : "<br>4 pillars " + fmtLen(PLATFORM.pillarH) + " (tops at " + fmtLen(PLATFORM.deckH + PLATFORM.pillarH) + ")");
+    }
+    if (e.rink) {
+      const d = rinkDims(e, pa);
+      return (d.curve ? "Curve " + d.sweep + "° on a " + fmtLen(d.R) + " radius · " + fmtLen(round2(d.R * degToRad(d.sweep))) + " along the ice" : "Straight " + fmtLen(d.L)) +
+        " × " + fmtLen(d.H) + " high<br>dasher boards · no glass";
     }
     if (e.assetId === "chromaPanel") {
       const d = chromaDims(e, pa), up = pa.elevFt != null && pa.elevFt !== "";
@@ -9380,6 +9552,7 @@
   function planLabel(pa, e) {
     if (pa.assetId === "stageDeck") return { name: "Stage deck", dims: ftIn(pa.lengthFt) + " × " + ftIn(pa.widthFt) };
     if (e.platform) { const d = platformDims(e, pa); return { name: "Station platform", dims: ftIn(d.W) + " × " + ftIn(d.L) + (pa.columns === false ? "" : ", 4 pillars") }; }
+    if (e.rink) { const d = rinkDims(e, pa); return { name: d.curve ? "Boards, curve" : "Boards", dims: (d.curve ? d.sweep + "° R " + ftIn(d.R) : ftIn(d.L)) + " × " + ftIn(d.H) }; }
     if (pa.assetId === "chromaPanel") { const d = chromaDims(e, pa); return { name: "Chroma " + CHROMA[d.key][1].toLowerCase(), dims: ftIn(d.L) + " × " + ftIn(d.H) + (pa.elevFt ? ", " + ftIn(+pa.elevFt) + " up" : "") }; }
     if (pa.assetId === "setFlat") { const fd = flatDims(e, pa); return { name: "Set wall", dims: ftIn(fd.L) + " × " + ftIn(fd.H) + (fd.onDeck ? " on deck" : " on floor") + " · " + paintName(pa.paint).toLowerCase() }; }
     if (pa.assetId === "glassWall") return { name: "Glass wall", dims: "12′ × 10′ on 12×4 deck" + (lowerPanelSides(pa.lowerPanel).length ? " · lower panel " + (PANEL_TEXTURES.find(f => f[0] === pa.lowerPanel.finish) || [0, paintName(pa.lowerPanel.finish)])[1].toLowerCase() : "") };
@@ -9561,6 +9734,13 @@
             }
           }
           centroid = planW(g, 0, 0);
+        } else if (e.rink) {
+          const d = rinkDims(e, pa), P = rinkPath(d);
+          out.push('<polygon points="' + pts(rinkOutline(d).map(v => planW(g, v[0], v[1]))) + '" fill="#f7f8f6" stroke="' + INK + '" stroke-width="1.1"/>');
+          const n = rinkSegs(d), ice = [];
+          for (let i = 0; i <= n; i++) { const v = P.at(i / n, -0.02); ice.push(planW(g, v[0], v[1])); }
+          out.push('<polyline points="' + pts(ice) + '" fill="none" stroke="' + d.kick + '" stroke-width="1.6"/>');   // ice side, in the kick colour
+          centroid = planW(g, P.at(0.5, 0)[0], P.at(0.5, 0)[1]);
         } else if (e.platform) {
           const d = platformDims(e, pa), hx = d.W / 2, hz = d.L / 2;
           out.push('<polygon points="' + pts([[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].map(v => planW(g, v[0], v[1]))) + '" fill="#e9ecee" stroke="#5a6270" stroke-width="0.9"/>');
@@ -13103,7 +13283,7 @@
           sortKey: s ? s.host._uid + ":" + String((spotsFor(s.host) || []).indexOf(s.spot)).padStart(3, "0") : "~" });
       } else {
         const lb = planLabel(pa, e);
-        Object.assign(it, { grp: c === "vehicle" ? "veh" : /^(set|set-wall|set-piece|glass-wall|stage-deck|stage-deck-preset)$/.test(c) ? "set" : "other", name: lb.name, dims: lb.dims.split(" · ")[0] });
+        Object.assign(it, { grp: c === "vehicle" ? "veh" : /^(set|set-wall|set-piece|glass-wall|ice-rink|stage-deck|stage-deck-preset)$/.test(c) ? "set" : "other", name: lb.name, dims: lb.dims.split(" · ")[0] });
       }
       out.push(it);
     });
@@ -13254,6 +13434,11 @@
         if (fd.onDeck) fpRect(fp, -fd.L / 2, fd.L / 2, -fd.deckW / 2, fd.deckW / 2, 0x6f7a86, 0.85, 2, 0x2b3038);
         fpRect(fp, -fd.L / 2, fd.L / 2, zW, zW + Math.max(fd.D, 0.35), parseInt((pa.paint || FLAT_PAINTS[0][0]).slice(1), 16), 1, 4, 0x1d2124);
         flatPanels(fd.L).forEach(pn => fpPoly(fp, [[pn.c, zW + 0.35], [pn.c, zW + 2.6]], 0x8a6a3f, 3.5, false));
+      } else if (e.rink) {
+        const d = rinkDims(e, pa), P = rinkPath(d), n = rinkSegs(d), ice = [];
+        const ol = rinkOutline(d); fpShape(fp, ol, 0xf2f3f0, 1, 4); fpPoly(fp, ol, 0x1d2124, 4.5, true);
+        for (let i = 0; i <= n; i++) ice.push(P.at(i / n, -0.05));
+        fpPoly(fp, ice, parseInt(d.kick.slice(1), 16), 4.6, false);
       } else if (pa.assetId === "chromaPanel") {                       // drawn at least as thick as a flat, to read
         const lb = localBoxOfGroup(g); if (!lb) return fp;
         const zc = (lb.min.z + lb.max.z) / 2, hz = Math.max((lb.max.z - lb.min.z) / 2, 0.175);
@@ -13471,7 +13656,7 @@
   function collisionsFor(g) {
     const fp = footprintOf(g, COLL_TOL), lb = localBoxOfGroup(g);
     if (!fp || !lb) return { hard: [], fire: false, staff: false };
-    const hard = [], top = g.position.y + lb.max.y, meDeck = isDeckGroup(g);
+    const hard = [], top = g.position.y + lb.max.y, meDeck = isDeckGroup(g), meRink = isRinkPa(g.userData.kind === "placed" && getPlacedByUid(g.userData.uid));
     const s = config.studio, pl = config.pillar;
     let nearCol = false;
     if (pl) {
@@ -13507,6 +13692,7 @@
       if (pa && pa.assetId === "camera") return;
       const oe = pa && catalogEntry(pa.assetId);
       if (oe && oe.category === "person") return;            // people don't count as obstacles
+      if (meRink && oe && oe.rink) return;                     // boards butt boards; a curve's box is bigger than the curve
       const otherDeck = isDeckGroup(o);
       if (otherDeck !== meDeck && (otherDeck || meDeck)) return;   // standing on / holding up a deck is fine
       const ofp = footprintOf(o, COLL_TOL), ob = localBoxOfGroup(o);
