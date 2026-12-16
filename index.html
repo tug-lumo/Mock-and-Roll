@@ -2134,6 +2134,9 @@
       // Ice rink dasher boards: 48" (to the top of the cap) by default, no glass; see buildDasherBoard.
       { assetId: "dasherStraight", name: "Dasher boards · straight", category: "ice-rink", rink: true, lengthFt: 8, widthFt: 0.375, heightFt: 4, settles: true,
         libSub: "any length · 48″ high" },
+      // Ice floor: a 1" slab on the studio floor, any length x width, square or rounded corners (see buildIceFloor).
+      { assetId: "iceFloor", name: "Ice floor", category: "ice-rink", flat: true, lengthFt: 60, widthFt: 30, heightFt: 1 / 12,
+        libSub: "any length × width" },
       { assetId: "dasherCurve", name: "Dasher boards · curve", category: "ice-rink", rink: true, rinkCurve: true, radiusFt: 20, sweepDeg: 90, widthFt: 0.375, heightFt: 4, settles: true,
         libSub: "any radius & angle · 48″ high" },
       { assetId: "cornerPillar", name: "Glass Wall Corner Piece", category: "glass-wall", parentSet: "glassPropWalls",
@@ -3845,11 +3848,11 @@
   // stage decks, glass-wall decks, rolling-wall bases, the subway floor. Free-standing people
   // and imported models sit on the highest one under them, unless given a manual elevation.
   const _inv4 = new THREE.Matrix4(), _p3 = new THREE.Vector3();
-  function floorHeightAt(x, z, except) {
+  function floorHeightAt(x, z, except, skipFlat) {
     let best = 0;
     selectableObjects.forEach(o => {
       const walk = o.userData.walk;
-      if (o === except || !walk || !o.visible) return;
+      if (o === except || !walk || !o.visible || (skipFlat && o.userData.flat)) return;
       o.updateMatrixWorld(true);
       _p3.set(x, 0, z).applyMatrix4(_inv4.copy(o.matrixWorld).invert());
       walk.forEach(r => { if (_p3.x >= r.x0 && _p3.x <= r.x1 && _p3.z >= r.z0 && _p3.z <= r.z1) best = Math.max(best, r.y + o.position.y); });
@@ -3861,7 +3864,8 @@
     return !!(e && (e.category === "person" || e.custom || e.settles) && !pa.pin);
   }
   function elevationFor(pa, g) {
-    return pa.elevFt != null && pa.elevFt !== "" ? +pa.elevFt : floorHeightAt(g.position.x, g.position.z, g);
+    // Rink boards stand on the studio floor round the ice, never on it (a curve's centre sits over the ice).
+    return pa.elevFt != null && pa.elevFt !== "" ? +pa.elevFt : floorHeightAt(g.position.x, g.position.z, g, isRinkPa(pa));
   }
   // Re-settle every free person/prop (after a deck or vehicle moved underneath them).
   // Props first, then people: a person on a walking pad on a deck needs the pad settled already.
@@ -5601,6 +5605,51 @@
     g.add(rinkBand(d, P, -ov + 0.05, T + ov - 0.05, H - 0.06, H, rail));
     return g;
   }
+  // Ice floor: a 1" slab laid on the studio floor (its underside 1/8" above the floor's top, so nothing
+  // flickers), hiding the floor markings under it. Length along X, width along Z, optional corner radius to sit
+  // inside a run of curved boards. People and props stand on it (userData.walk). Grain: faint skate marks.
+  let iceTex = null;
+  function iceTexture() {
+    if (iceTex) return iceTex;
+    const c = document.createElement("canvas"); c.width = c.height = 256;
+    const x = c.getContext("2d");
+    x.fillStyle = "#eef5f9"; x.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 70; i++) {                           // skate scratches: long shallow arcs, deterministic
+      const a = (i * 2.39996) % (Math.PI * 2), cx = (i * 97) % 256, cy = (i * 61) % 256, len = 40 + (i * 37) % 120;
+      x.strokeStyle = "rgba(170,195,212," + (0.12 + (i % 5) * 0.05) + ")"; x.lineWidth = 0.6 + (i % 3) * 0.4;
+      x.beginPath(); x.moveTo(cx, cy);
+      x.quadraticCurveTo(cx + Math.cos(a) * len * 0.5 + 12, cy + Math.sin(a) * len * 0.5 - 8, cx + Math.cos(a) * len, cy + Math.sin(a) * len); x.stroke();
+    }
+    for (let i = 0; i < 18; i++) { x.fillStyle = "rgba(205,225,238,.35)"; x.beginPath(); x.ellipse((i * 131) % 256, (i * 83) % 256, 10 + i % 7 * 4, 5 + i % 4 * 3, i, 0, Math.PI * 2); x.fill(); }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return iceTex = t;
+  }
+  const ICE = { T: 1 / 12, lift: 0.01 };
+  function iceDims(entry, pa) {
+    pa = pa || {};
+    const L = clamp(+pa.lengthFt || entry.lengthFt || 60, 1, 400), W = clamp(+pa.widthFt || entry.widthFt || 30, 1, 400);
+    return { L: L, W: W, R: clamp(+pa.cornerFt || 0, 0, Math.min(L, W) / 2) };
+  }
+  // Plan outline (own frame): a rectangle, or rounded corners at radius R.
+  function iceOutline(d) {
+    const hx = d.L / 2, hz = d.W / 2;
+    if (!d.R) return [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+    const out = [], n = Math.max(4, Math.ceil(d.R / 1.5));
+    [[hx - d.R, -hz + d.R, -Math.PI / 2], [hx - d.R, hz - d.R, 0], [-hx + d.R, hz - d.R, Math.PI / 2], [-hx + d.R, -hz + d.R, Math.PI]].forEach(([cx, cz, a0]) => {
+      for (let i = 0; i <= n; i++) { const a = a0 + (Math.PI / 2) * i / n; out.push([cx + d.R * Math.cos(a), cz + d.R * Math.sin(a)]); }
+    });
+    return out;
+  }
+  function buildIceFloor(entry, pa) {
+    const d = iceDims(entry, pa), g = new THREE.Group(); g.userData.baseY = 0;
+    const geo = new THREE.ExtrudeGeometry(new THREE.Shape(iceOutline(d).map(q => new THREE.Vector2(q[0], -q[1]))), { depth: ICE.T, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2); geo.translate(0, ICE.lift, 0);   // shape y = -z, extruded up; caps' UVs are in feet
+    const map = iceTexture().clone(); map.needsUpdate = true; map.repeat.set(1 / 12, 1 / 12);   // the canvas covers 12' x 12'
+    g.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffffff, map: map, roughness: 0.12, metalness: 0.05 })));
+    const top = ICE.lift + ICE.T;
+    g.userData.walk = [{ x0: -d.L / 2, x1: d.L / 2, z0: -d.W / 2, z1: d.W / 2, y: top }]; g.userData.flat = true;
+    return g;
+  }
   // A board's two ends in its own plan: the point on the rink face and the way the run carries on out of that
   // end. hand says which side the ice is on, so ends only join ice side to ice side.
   function rinkEnds(d) {
@@ -6149,6 +6198,8 @@
       g = buildChromaPanel(entry, pa);
     } else if (entry.rink) {
       g = buildDasherBoard(entry, pa);
+    } else if (entry.assetId === "iceFloor") {
+      g = buildIceFloor(entry, pa);
     } else if (entry.assetId === "cedarPost") {
       g = buildCedarPost(entry, pa);
     } else if (entry.assetId === "glassWall") {
@@ -7058,6 +7109,7 @@
       (selected.kind === "placed" && cur.assetId === "setFlat" ? flatWallHTML(cur) + grpHTML("paint", "Paint", escapeHtml(paintName(cur.paint)), paintHTML(cur), true) : "") +
       (selected.kind === "placed" && isRinkPa(cur) ? rinkHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "cedarPost" ? cedarHTML(cur) : "") +
+      (selected.kind === "placed" && cur.assetId === "iceFloor" ? iceHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "chromaPanel" ? chromaHTML(cur) +
         grpHTML("place", "Height off floor", cur.elevFt == null || cur.elevFt === "" ? "on the floor" : fmtLen(+cur.elevFt), placementHTML(cur, true), true) : "") +
       (isPerson ? grpHTML("role", "Role", escapeHtml(cur.role ? cur.role.name || roleColorName(cur.role.color) : "Background"), roleHTML(cur), true) : "") +
@@ -7264,6 +7316,12 @@
       fieldHTML("chromaL", "Width", toDisplay(d.L)) + fieldHTML("chromaH", "Height", toDisplay(d.H)) + fieldHTML("chromaTilt", "Tilt back (°)", d.tilt, true) +
       '<div class="hint">' + fmtLen(d.T) + ' thick. Tilt 0° stands upright; 90° lies flat, for an overhead.</div>', true);
   }
+  function iceHTML(pa) {
+    const d = iceDims(catalogEntry("iceFloor"), pa);
+    return grpHTML("ice", "Ice", fmtLen(d.L) + " × " + fmtLen(d.W) + (d.R ? " · " + fmtLen(d.R) + " corners" : ""),
+      fieldHTML("iceL", "Length", toDisplay(d.L)) + fieldHTML("iceW", "Width", toDisplay(d.W)) + fieldHTML("iceR", "Corner radius", toDisplay(d.R)) +
+      '<div class="hint">A 1″ sheet of ice on the studio floor; people stand on it. Corner radius 0 is square; match the curves\' radius to fit it inside the boards.</div>', true);
+  }
   function cedarHTML(pa) {
     const d = cedarDims(catalogEntry("cedarPost"), pa), inch = Math.round(d.S * 12 * 100) / 100;
     return grpHTML("cedar", "Post", fmtLen(d.S) + " × " + fmtLen(d.S) + " × " + fmtLen(d.H),
@@ -7332,6 +7390,11 @@
     if (ch) ch.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(ch.value) || 8)), 0.25, 100); }));
     if (ct) ct.addEventListener("change", () => redo(pa => { pa.tiltDeg = clamp(Math.round(parseFloat(ct.value) || 0), 0, 90); }));
     document.querySelectorAll("#inspectorBody .paintSw").forEach(b => b.addEventListener("click", () => redo(pa => { pa.paint = b.dataset.c; })));
+    // Ice floor
+    const iL = document.getElementById("iceL"), iW = document.getElementById("iceW"), iR = document.getElementById("iceR");
+    if (iL) iL.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(iL.value) || 60)), 1, 400); }));
+    if (iW) iW.addEventListener("change", () => redo(pa => { pa.widthFt = clamp(round2(fromDisplay(parseFloat(iW.value) || 30)), 1, 400); }));
+    if (iR) iR.addEventListener("change", () => redo(pa => { pa.cornerFt = Math.max(0, round2(fromDisplay(parseFloat(iR.value) || 0))); }));
     // Cedar post
     const cS = document.getElementById("cedarS"), cH = document.getElementById("cedarH");
     if (cS) cS.addEventListener("change", () => redo(pa => { pa.sizeFt = clamp(Math.round(fromDisplay(parseFloat(cS.value) || 0.5) * 1000) / 1000, 1 / 12, 4); }));
@@ -7911,6 +7974,7 @@
       return "Deck " + fmtLen(d.W) + " across × " + fmtLen(d.L) + " along the track × " + fmtLen(PLATFORM.deckH) +
         (pa.columns === false ? "<br>no columns" : "<br>4 pillars " + fmtLen(PLATFORM.pillarH) + " (tops at " + fmtLen(PLATFORM.deckH + PLATFORM.pillarH) + ")");
     }
+    if (e.assetId === "iceFloor") { const d = iceDims(e, pa); return "Ice " + fmtLen(d.L) + " × " + fmtLen(d.W) + " × 1″" + (d.R ? " · " + fmtLen(d.R) + " corners" : " · square corners") + "<br>on the studio floor · people stand on it"; }
     if (e.assetId === "cedarPost") { const d = cedarDims(e, pa); return "Cedar post " + fmtLen(d.S) + " × " + fmtLen(d.S) + " × " + fmtLen(d.H) + " high<br>square cut · stands on decks it's moved over"; }
     if (e.rink) {
       const d = rinkDims(e, pa);
@@ -9642,6 +9706,7 @@
   function planLabel(pa, e) {
     if (pa.assetId === "stageDeck") return { name: "Stage deck", dims: ftIn(pa.lengthFt) + " × " + ftIn(pa.widthFt) };
     if (e.platform) { const d = platformDims(e, pa); return { name: "Station platform", dims: ftIn(d.W) + " × " + ftIn(d.L) + (pa.columns === false ? "" : ", 4 pillars") }; }
+    if (pa.assetId === "iceFloor") { const d = iceDims(e, pa); return { name: "Ice floor", dims: ftIn(d.L) + " × " + ftIn(d.W) + (d.R ? ", R " + ftIn(d.R) + " corners" : "") }; }
     if (pa.assetId === "cedarPost") { const d = cedarDims(e, pa); return { name: "Cedar post", dims: ftIn(d.S) + " sq × " + ftIn(d.H) }; }
     if (e.rink) { const d = rinkDims(e, pa); return { name: d.curve ? "Boards, curve" : "Boards", dims: (d.curve ? d.sweep + "° R " + ftIn(d.R) : ftIn(d.L)) + " × " + ftIn(d.H) }; }
     if (pa.assetId === "chromaPanel") { const d = chromaDims(e, pa); return { name: "Chroma " + CHROMA[d.key][1].toLowerCase(), dims: ftIn(d.L) + " × " + ftIn(d.H) + (pa.elevFt ? ", " + ftIn(+pa.elevFt) + " up" : "") }; }
@@ -9782,7 +9847,8 @@
     out.push('<polyline points="' + pts(arc) + '" fill="none" stroke="' + LED + '" stroke-width="' + f2(Math.max(2.2, 0.5 * k)) + '" stroke-linecap="butt"/>');
     { const q = P(0, -R); text(q[0], q[1] - 5, "MAIN LED WALL · " + ftIn(2 * R * Math.cos(volumeDelta())) + " tip to tip · " + Math.round((180 - 2 * radToDeg(volumeDelta())) * 10) / 10 + "° · " + ftIn(mainWallMesh ? mainWallMesh.userData.dims.wallH : 16) + " high", { size: 6.5, weight: 700, fill: LED, anchor: "middle", halo: true }); }
     // ---- pieces ----------------------------------------------------------------------------
-    const order = items.slice().sort((a, c) => a.g.position.z - c.g.position.z || a.g.position.x - c.g.position.x);
+    const flatFirst = it => (it.e && it.e.flat ? 0 : 1);
+    const order = items.slice().sort((a, c) => flatFirst(a) - flatFirst(c) || a.g.position.z - c.g.position.z || a.g.position.x - c.g.position.x);
     const schedule = [];
     order.forEach(it => {
       const g = it.g, fp = footprintOf(g, 0);
@@ -9824,6 +9890,9 @@
               out.push('<line x1="' + f2(q0[0]) + '" y1="' + f2(q0[1]) + '" x2="' + f2(q1[0]) + '" y2="' + f2(q1[1]) + '" stroke="#8a6a3f" stroke-width="0.9"/>');
             }
           }
+          centroid = planW(g, 0, 0);
+        } else if (pa.assetId === "iceFloor") {
+          out.push('<polygon points="' + pts(iceOutline(iceDims(e, pa)).map(v => planW(g, v[0], v[1]))) + '" fill="#e3f0f7" stroke="#7fa6bd" stroke-width="0.9"/>');
           centroid = planW(g, 0, 0);
         } else if (e.rink) {
           const d = rinkDims(e, pa), P = rinkPath(d);
@@ -13525,6 +13594,8 @@
         if (fd.onDeck) fpRect(fp, -fd.L / 2, fd.L / 2, -fd.deckW / 2, fd.deckW / 2, 0x6f7a86, 0.85, 2, 0x2b3038);
         fpRect(fp, -fd.L / 2, fd.L / 2, zW, zW + Math.max(fd.D, 0.35), parseInt((pa.paint || FLAT_PAINTS[0][0]).slice(1), 16), 1, 4, 0x1d2124);
         flatPanels(fd.L).forEach(pn => fpPoly(fp, [[pn.c, zW + 0.35], [pn.c, zW + 2.6]], 0x8a6a3f, 3.5, false));
+      } else if (pa.assetId === "iceFloor") {
+        const ol = iceOutline(iceDims(e, pa)); fpShape(fp, ol, 0xdcebf4, 0.9, 1); fpPoly(fp, ol, 0x7fa6bd, 1.5, true);
       } else if (e.rink) {
         const d = rinkDims(e, pa), P = rinkPath(d), n = rinkSegs(d), ice = [];
         const ol = rinkOutline(d); fpShape(fp, ol, 0xf2f3f0, 1, 4); fpPoly(fp, ol, 0x1d2124, 4.5, true);
@@ -13747,7 +13818,7 @@
   function collisionsFor(g) {
     const fp = footprintOf(g, COLL_TOL), lb = localBoxOfGroup(g);
     if (!fp || !lb) return { hard: [], fire: false, staff: false };
-    const hard = [], top = g.position.y + lb.max.y, meDeck = isDeckGroup(g), meRink = isRinkPa(g.userData.kind === "placed" && getPlacedByUid(g.userData.uid));
+    const hard = [], top = g.position.y + lb.max.y, meDeck = isDeckGroup(g), mePa = g.userData.kind === "placed" && getPlacedByUid(g.userData.uid), meRink = isRinkPa(mePa), meFlat = !!(mePa && (catalogEntry(mePa.assetId) || {}).flat);
     const s = config.studio, pl = config.pillar;
     let nearCol = false;
     if (pl) {
@@ -13783,7 +13854,8 @@
       if (pa && pa.assetId === "camera") return;
       const oe = pa && catalogEntry(pa.assetId);
       if (oe && oe.category === "person") return;            // people don't count as obstacles
-      if (meRink && oe && oe.rink) return;                     // boards butt boards; a curve's box is bigger than the curve
+      if (meRink && oe && oe.rink) return;
+      if (meFlat || (oe && oe.flat)) return;                   // flooring: pieces stand on it                     // boards butt boards; a curve's box is bigger than the curve
       const otherDeck = isDeckGroup(o);
       if (otherDeck !== meDeck && (otherDeck || meDeck)) return;   // standing on / holding up a deck is fine
       const ofp = footprintOf(o, COLL_TOL), ob = localBoxOfGroup(o);
