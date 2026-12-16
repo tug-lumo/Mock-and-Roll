@@ -2003,8 +2003,8 @@
     // Flush faces sit at the mouth tips (x = ±18.8 = the wall radius) and run forward (+Z) to
     // extend the curve into a "U". Left at rot 0, right mirrored 180° so both flush faces point in.
     rollingWalls: [
-      { id: "rollWall_L", panelsHigh: 8, panelsWide: 10, track: "straight", defaultSide: "left",  facing: "in", maxTravelFt: null, deckLengthFt: 16, deckDepthFt: 4, deckHeightFt: 2, deployed: true, x: -19, z: 8, rotationDeg: 0 },
-      { id: "rollWall_R", panelsHigh: 8, panelsWide: 10, track: "straight", defaultSide: "right", facing: "in", maxTravelFt: null, deckLengthFt: 16, deckDepthFt: 4, deckHeightFt: 2, deployed: true, x: 19,  z: 8, rotationDeg: 180 }
+      { id: "rollWall_L", panelsHigh: 8, panelsWide: 10, track: "straight", defaultSide: "left",  facing: "in", maxTravelFt: null, deckLengthFt: 16, deckDepthFt: 4, deckHeightFt: 1.0625, deployed: true, x: -19, z: 8, rotationDeg: 0 },
+      { id: "rollWall_R", panelsHigh: 8, panelsWide: 10, track: "straight", defaultSide: "right", facing: "in", maxTravelFt: null, deckLengthFt: 16, deckDepthFt: 4, deckHeightFt: 1.0625, deployed: true, x: 19,  z: 8, rotationDeg: 180 }
     ],
     // Stage-deck presets: named size configurations (station/rooftop/etc.) that spawn a
     // stage deck at set dimensions so users pick a role instead of typing numbers.
@@ -4860,27 +4860,50 @@
   //  ROLLING WALLS  (wall + integral rolling deck base, one L-shaped object)
   // ==================================================================
   // Each rolling wall is a single fixed-together unit: LED wall panels standing on a
-  // 16'x4'x2' rolling deck base, flush to the deck's inward (volume-facing) long edge.
+  // 16'x4' rolling deck base, flush to the deck's inward (volume-facing) long edge.
   // Local frame: inward flush face at X=0; deck extends outward to -deckDepth; wall sits
   // on top at that edge → L profile from the 4' end. Placed L on the left (rot 0) and R on
   // the right (rot 180°) so both flush faces point at the volume centre.
+  // Heights measured on the real units (photos: Documents/Ice Rink/Correct Rolling Walls): a Steel Platform
+  // deck on casters, ply top at 12 3/4"; levelling feet 2"; a 3 1/2" black footer bar under the panels, so
+  // the LED starts at 18 1/4". Fixed hardware, so a saved rw.deckHeightFt (old layouts say 2') is ignored.
+  const RW_BASE = { deckH: 12.75 / 12, feetH: 2 / 12, footerH: 3.5 / 12, ply: 0.75 / 12, rail: 0.13, caster: 0.36 };
+  const RW_LED_Y = RW_BASE.deckH + RW_BASE.feetH + RW_BASE.footerH;
   function buildRollingWalls() {
     config.rollingWalls.forEach((rw) => {
       const wallH = panelsToFt(rw.panelsHigh);
       const wallLen = panelsToFt(rw.panelsWide);
       const thickness = 0.5;
-      const deckLen = rw.deckLengthFt || 16, deckDepth = rw.deckDepthFt || 4, deckH = rw.deckHeightFt || 2;
+      const deckLen = rw.deckLengthFt || 16, deckDepth = rw.deckDepthFt || 4, deckH = RW_BASE.deckH, B = RW_BASE;
 
       const g = new THREE.Group();
-      // Rolling deck base: flush inward edge at X=0, extends outward to -deckDepth.
-      const deckMat = new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 0.95, side: THREE.DoubleSide });
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(deckDepth, deckH, deckLen), deckMat);
-      deck.position.set(-deckDepth / 2, deckH / 2, 0);
-      g.add(deck);
+      // Rolling deck base, kept light: ply top, a galvanised frame (top + bottom rails, corner posts) on casters.
+      // Flush inward edge at X=0, extends outward to -deckDepth.
+      const ply = new THREE.MeshStandardMaterial({ color: 0x2a2826, roughness: 0.9 });
+      const steel = new THREE.MeshStandardMaterial({ color: 0xb4b8bb, roughness: 0.45, metalness: 0.6 });
+      const black = new THREE.MeshStandardMaterial({ color: 0x17191c, roughness: 0.7 });
+      const box = (sx, sy, sz, x, y, z, mat) => { const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat); m.position.set(x, y, z); g.add(m); return m; };
+      box(deckDepth, B.ply, deckLen, -deckDepth / 2, deckH - B.ply / 2, 0, ply);
+      const yTop = deckH - B.ply - B.rail / 2, yBot = B.caster + B.rail / 2, postH = deckH - B.ply - B.caster;
+      [yTop, yBot].forEach(y => {
+        [-B.rail / 2, -deckDepth + B.rail / 2].forEach(x => box(B.rail, B.rail, deckLen, x, y, 0, steel));   // long sides
+        [-deckLen / 2 + B.rail / 2, deckLen / 2 - B.rail / 2].forEach(z => box(deckDepth, B.rail, B.rail, -deckDepth / 2, y, z, steel));   // ends
+      });
+      for (let i = 0; i <= 4; i++) [-B.rail / 2, -deckDepth + B.rail / 2].forEach(x => box(0.22, postH, 0.22, x, B.caster + postH / 2, -deckLen / 2 + 0.11 + i * (deckLen - 0.22) / 4, steel));
+      const wheel = new THREE.CylinderGeometry(0.17, 0.17, 0.13, 10); wheel.rotateZ(Math.PI / 2);
+      [-0.45, -deckDepth + 0.45].forEach(x => [-deckLen / 2 + 0.6, 0, deckLen / 2 - 0.6].forEach(z => {   // casters
+        const w = new THREE.Mesh(wheel, black); w.position.set(x, 0.17, z); g.add(w);
+        box(0.3, 0.1, 0.35, x, B.caster - 0.05, z, steel);
+      }));
+      // On the deck at the inward edge: levelling feet, the black footer bar, then the LED panels.
+      const foot = new THREE.CylinderGeometry(0.07, 0.1, B.feetH, 8);
+      const nf = Math.max(2, Math.round(wallLen / 1.6));
+      for (let i = 0; i < nf; i++) { const f = new THREE.Mesh(foot, steel); f.position.set(-thickness / 2, deckH + B.feetH / 2, -wallLen / 2 + 0.3 + i * (wallLen - 0.6) / (nf - 1)); g.add(f); }
+      box(thickness, B.footerH, wallLen, -thickness / 2, deckH + B.feetH + B.footerH / 2, 0, black);
       // LED wall panels on top, flush to the inward edge (X=0), broad face toward centre.
       const wallMat = new THREE.MeshStandardMaterial({ color: 0x2b2f38, emissive: 0x0a0d12, side: THREE.DoubleSide });
       const wall = new THREE.Mesh(new THREE.BoxGeometry(thickness, wallH, wallLen), wallMat);
-      wall.position.set(-thickness / 2, deckH + wallH / 2, 0);
+      wall.position.set(-thickness / 2, RW_LED_Y + wallH / 2, 0);
       wall.userData.baseEmissive = 0x0a0d12; // its LED face can carry swappable content
       g.add(wall);
 
@@ -7080,7 +7103,7 @@
     } else if (selected.kind === "rollingWall") {
       const d = selectedObject.userData.dims;
       name = "Rolling wall" + (/R$/i.test(selected.id) ? " · right" : /L$/i.test(selected.id) ? " · left" : "");
-      dims = "Wall " + fmtLen(d.wallLen) + " × " + fmtLen(d.wallH) + " (" + cur.panelsHigh + "×" + cur.panelsWide + " panels) · deck " + fmtLen(d.deckLen) + " × " + fmtLen(d.deckDepth) + " × " + fmtLen(d.deckH);
+      dims = "Wall " + fmtLen(d.wallLen) + " × " + fmtLen(d.wallH) + " (" + cur.panelsHigh + "×" + cur.panelsWide + " panels) · deck " + fmtLen(d.deckLen) + " × " + fmtLen(d.deckDepth) + " × " + fmtLen(round2(d.deckH)) + " · LED from " + fmtLen(round2(RW_LED_Y)) + " up";
     } else if (isStageDeck) {
       const preset = cur.preset && (config.stageDeckPresets || []).find(p => p.preset === cur.preset);
       name = "Stage Deck" + (preset ? " · " + preset.name : "");
