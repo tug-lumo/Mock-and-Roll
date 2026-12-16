@@ -2131,6 +2131,9 @@
       // Cedar post: a square-cut vertical post, any section and height (pa.sizeFt / pa.heightFt); see buildCedarPost.
       { assetId: "cedarPost", name: "Cedar post", category: "set-piece", lengthFt: 0.5, widthFt: 0.5, heightFt: 12, settles: true,
         libSub: "6″ × 6″ × 12′ · any size" },
+      // String lights: festoon bulbs every 1', hung with a natural sag between two heights (see buildStringLights).
+      { assetId: "stringLights", name: "String lights", category: "set-piece", aerial: true, lengthFt: 20, widthFt: 0.2, heightFt: 11.5,
+        libSub: "bulb every 1′ · any span" },
       // Ice rink dasher boards: 48" (to the top of the cap) by default, no glass; see buildDasherBoard.
       { assetId: "dasherStraight", name: "Dasher boards · straight", category: "ice-rink", rink: true, lengthFt: 8, widthFt: 0.375, heightFt: 4, settles: true,
         libSub: "any length · 48″ high" },
@@ -5776,6 +5779,68 @@
     m.position.y = d.H / 2; g.add(m);
     return g;
   }
+  // String lights: a festoon run hung between two points (local X, centred), each end at its own height,
+  // sagging in a natural curve between them. Bulbs are a fixed size, one every 1' along the span: a longer span
+  // gets more bulbs, never bigger ones. pa.lengthFt (span), pa.hA / pa.hB (end heights), pa.sagFt (blank =
+  // natural, ~3.5% of the span), pa.lit. All bulbs merge into one mesh (and the sockets into another).
+  const STRING_LIGHTS = { spacing: 1, bulbR: 0.085, drop: 0.22, cableR: 0.014 };
+  function lightsDims(entry, pa) {
+    pa = pa || {};
+    const L = clamp(+pa.lengthFt || entry.lengthFt || 20, 2, 300), h = entry.heightFt || 11.5;
+    const hA = clamp(pa.hA != null && pa.hA !== "" ? +pa.hA : h, 1, 60), hB = clamp(pa.hB != null && pa.hB !== "" ? +pa.hB : hA, 1, 60);
+    const auto = round2(Math.max(0.3, 0.035 * L));
+    return { L: L, hA: hA, hB: hB, sag: clamp(pa.sagFt != null && pa.sagFt !== "" ? +pa.sagFt : auto, 0, L / 3), auto: auto, lit: pa.lit !== false };
+  }
+  // The cable's height at fraction t along the span (a parabola: close enough to a catenary at these sags).
+  const lightsY = (d, t) => d.hA + (d.hB - d.hA) * t - 4 * d.sag * t * (1 - t);
+  function lightsBulbXs(L) {
+    const n = Math.max(1, Math.floor(L / STRING_LIGHTS.spacing)), x0 = -((n - 1) * STRING_LIGHTS.spacing) / 2;
+    return Array.from({ length: n }, (_, i) => x0 + i * STRING_LIGHTS.spacing);
+  }
+  // Copies of one geometry at many points, as one non-indexed geometry (one draw call).
+  function geoAtPoints(src, pts) {
+    const g0 = src.index ? src.toNonIndexed() : src, P = g0.attributes.position.array, N = g0.attributes.normal.array, n = P.length;
+    const pos = new Float32Array(n * pts.length), nor = new Float32Array(n * pts.length);
+    pts.forEach((q, k) => { for (let i = 0; i < n; i += 3) { pos[k * n + i] = P[i] + q[0]; pos[k * n + i + 1] = P[i + 1] + q[1]; pos[k * n + i + 2] = P[i + 2] + q[2]; } nor.set(N, k * n); });
+    const out = new THREE.BufferGeometry();
+    out.setAttribute("position", new THREE.BufferAttribute(pos, 3)); out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+    return out;
+  }
+  function buildStringLights(entry, pa) {
+    const d = lightsDims(entry, pa), S = STRING_LIGHTS, g = new THREE.Group(); g.userData.baseY = 0;
+    const black = new THREE.MeshStandardMaterial({ color: 0x141518, roughness: 0.6 });
+    const n = Math.max(8, Math.ceil(d.L / 2)), cable = [];
+    for (let i = 0; i <= n; i++) { const t = i / n; cable.push(new THREE.Vector3(-d.L / 2 + t * d.L, lightsY(d, t), 0)); }
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(cable), n * 2, S.cableR, 4, false), black));
+    const tops = lightsBulbXs(d.L).map(x => [x, lightsY(d, (x + d.L / 2) / d.L), 0]);
+    const drop = new THREE.CylinderGeometry(0.012, 0.012, S.drop, 4); drop.translate(0, -S.drop / 2, 0);
+    const sock = new THREE.CylinderGeometry(0.035, 0.035, 0.09, 6); sock.translate(0, -S.drop - 0.045, 0);
+    g.add(new THREE.Mesh(geoAtPoints(drop, tops), black), new THREE.Mesh(geoAtPoints(sock, tops), black));
+    const bulb = new THREE.SphereGeometry(S.bulbR, 8, 6); bulb.scale(1, 1.35, 1); bulb.translate(0, -S.drop - 0.09 - S.bulbR * 1.3, 0);
+    const glass = d.lit ? new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffa53a, emissiveIntensity: 1.15, roughness: 0.3 })
+                        : new THREE.MeshStandardMaterial({ color: 0xd9d4c8, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.75 });
+    g.add(new THREE.Mesh(geoAtPoints(bulb, tops), glass));
+    return g;
+  }
+  // Re-hang a string between the two cedar posts nearest its ends: span = post face to post face, each end
+  // 3" under that post's top. Returns false when there aren't two posts.
+  function hangLightsOnPosts(pa) {
+    const e = catalogEntry(pa.assetId), d = lightsDims(e, pa), ry = degToRad(pa.rotationDeg || 0);
+    const ends = [-1, 1].map(k => [pa.x + k * d.L / 2 * Math.cos(ry), pa.z - k * d.L / 2 * Math.sin(ry)]);
+    const posts = config.placedAssets.filter(o => o.assetId === "cedarPost");
+    if (posts.length < 2) return false;
+    const near = q => posts.slice().sort((a, b) => Math.hypot(a.x - q[0], a.z - q[1]) - Math.hypot(b.x - q[0], b.z - q[1]));
+    const A = near(ends[0])[0], B = near(ends[1]).find(o => o !== A);
+    const dA = cedarDims(catalogEntry("cedarPost"), A), dB = cedarDims(catalogEntry("cedarPost"), B);
+    const dx = B.x - A.x, dz = B.z - A.z, dist = Math.hypot(dx, dz);
+    if (dist < dA.S / 2 + dB.S / 2 + 2) return false;
+    pa.rotationDeg = normDeg(radToDeg(Math.atan2(-dz, dx)));
+    const ux = dx / dist, uz = dz / dist, a0 = dA.S / 2, b0 = dB.S / 2;   // from face to face
+    pa.lengthFt = round2(dist - a0 - b0);
+    pa.x = round2(A.x + ux * (a0 + pa.lengthFt / 2)); pa.z = round2(A.z + uz * (a0 + pa.lengthFt / 2));
+    pa.hA = round2(dA.H - 0.25); pa.hB = round2(dB.H - 0.25);
+    return true;
+  }
   function buildSetFlat(entry, pa) {
     pa = pa || {};
     const fd = flatDims(entry, pa), L = fd.L, H = fd.H, D = fd.D;
@@ -6223,6 +6288,8 @@
       g = buildDasherBoard(entry, pa);
     } else if (entry.assetId === "iceFloor") {
       g = buildIceFloor(entry, pa);
+    } else if (entry.assetId === "stringLights") {
+      g = buildStringLights(entry, pa);
     } else if (entry.assetId === "cedarPost") {
       g = buildCedarPost(entry, pa);
     } else if (entry.assetId === "glassWall") {
@@ -7133,6 +7200,7 @@
       (selected.kind === "placed" && isRinkPa(cur) ? rinkHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "cedarPost" ? cedarHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "iceFloor" ? iceHTML(cur) : "") +
+      (selected.kind === "placed" && cur.assetId === "stringLights" ? lightsHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "chromaPanel" ? chromaHTML(cur) +
         grpHTML("place", "Height off floor", cur.elevFt == null || cur.elevFt === "" ? "on the floor" : fmtLen(+cur.elevFt), placementHTML(cur, true), true) : "") +
       (isPerson ? grpHTML("role", "Role", escapeHtml(cur.role ? cur.role.name || roleColorName(cur.role.color) : "Background"), roleHTML(cur), true) : "") +
@@ -7339,6 +7407,16 @@
       fieldHTML("chromaL", "Width", toDisplay(d.L)) + fieldHTML("chromaH", "Height", toDisplay(d.H)) + fieldHTML("chromaTilt", "Tilt back (°)", d.tilt, true) +
       '<div class="hint">' + fmtLen(d.T) + ' thick. Tilt 0° stands upright; 90° lies flat, for an overhead.</div>', true);
   }
+  function lightsHTML(pa) {
+    const d = lightsDims(catalogEntry("stringLights"), pa), nb = lightsBulbXs(d.L).length;
+    return grpHTML("lights", "String", fmtLen(d.L) + " span · " + nb + " bulbs",
+      fieldHTML("lightsL", "Span", toDisplay(d.L)) + fieldHTML("lightsA", "Height, end A", toDisplay(d.hA)) + fieldHTML("lightsB", "Height, end B", toDisplay(d.hB)) +
+      '<div class="field"><label for="lightsSag">Sag at the middle</label><div class="inl">' + (pa.sagFt != null && pa.sagFt !== "" ? '<button id="lightsSagAuto" class="ghost">Natural</button>' : "") +
+        '<input type="number" id="lightsSag" step="0.1" value="' + Math.round(toDisplay(d.sag) * 100) / 100 + '"></div></div>' +
+      '<label class="setToggle"><input type="checkbox" id="lightsLit" ' + (d.lit ? "checked" : "") + '><span>Lit</span></label>' +
+      '<div class="inl" style="margin:6px 0"><button id="lightsHang" class="ghost">Hang between nearest posts</button></div>' +
+      '<div class="hint">A bulb every ' + fmtLen(1) + ': a longer span adds bulbs, the bulbs stay the same size. Natural sag is about 3½% of the span. Hang between nearest posts snaps the ends to the two cedar posts closest to them, 3″ under their tops.</div>', true);
+  }
   function iceHTML(pa) {
     const d = iceDims(catalogEntry("iceFloor"), pa);
     return grpHTML("ice", "Ice", fmtLen(d.L) + " × " + fmtLen(d.W) + (d.R ? " · " + fmtLen(d.R) + " corners" : ""),
@@ -7413,6 +7491,16 @@
     if (ch) ch.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(ch.value) || 8)), 0.25, 100); }));
     if (ct) ct.addEventListener("change", () => redo(pa => { pa.tiltDeg = clamp(Math.round(parseFloat(ct.value) || 0), 0, 90); }));
     document.querySelectorAll("#inspectorBody .paintSw").forEach(b => b.addEventListener("click", () => redo(pa => { pa.paint = b.dataset.c; })));
+    // String lights
+    const lL = document.getElementById("lightsL"), lA = document.getElementById("lightsA"), lB = document.getElementById("lightsB"), lS = document.getElementById("lightsSag");
+    if (lL) lL.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(lL.value) || 20)), 2, 300); }));
+    if (lA) lA.addEventListener("change", () => redo(pa => { const was = lightsDims(catalogEntry("stringLights"), pa); pa.hA = clamp(round2(fromDisplay(parseFloat(lA.value) || 11.5)), 1, 60); if (pa.hB == null) pa.hB = was.hB; }));
+    if (lB) lB.addEventListener("change", () => redo(pa => { pa.hB = clamp(round2(fromDisplay(parseFloat(lB.value) || 11.5)), 1, 60); }));
+    if (lS) lS.addEventListener("change", () => redo(pa => { pa.sagFt = Math.max(0, round2(fromDisplay(parseFloat(lS.value) || 0))); }));
+    const lSA = document.getElementById("lightsSagAuto"), lLit = document.getElementById("lightsLit"), lH = document.getElementById("lightsHang");
+    if (lSA) lSA.addEventListener("click", () => redo(pa => { delete pa.sagFt; }));
+    if (lLit) lLit.addEventListener("change", () => redo(pa => { pa.lit = lLit.checked; }));
+    if (lH) lH.addEventListener("click", () => { let ok = false; redo(pa => { ok = hangLightsOnPosts(pa); }); toast(ok ? "Hung between the two nearest cedar posts" : "Needs two cedar posts at least 2′ apart"); });
     // Ice floor
     const iL = document.getElementById("iceL"), iW = document.getElementById("iceW"), iR = document.getElementById("iceR");
     if (iL) iL.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(iL.value) || 60)), 1, 400); }));
@@ -7997,6 +8085,7 @@
       return "Deck " + fmtLen(d.W) + " across × " + fmtLen(d.L) + " along the track × " + fmtLen(PLATFORM.deckH) +
         (pa.columns === false ? "<br>no columns" : "<br>4 pillars " + fmtLen(PLATFORM.pillarH) + " (tops at " + fmtLen(PLATFORM.deckH + PLATFORM.pillarH) + ")");
     }
+    if (e.assetId === "stringLights") { const d = lightsDims(e, pa); return "String lights " + fmtLen(d.L) + " span · " + lightsBulbXs(d.L).length + " bulbs, 1′ apart<br>ends at " + fmtLen(d.hA) + " / " + fmtLen(d.hB) + " · sags " + fmtLen(d.sag) + (d.lit ? "" : " · off"); }
     if (e.assetId === "iceFloor") { const d = iceDims(e, pa); return "Ice " + fmtLen(d.L) + " × " + fmtLen(d.W) + " × 1″" + (d.R ? " · " + fmtLen(d.R) + " corners" : " · square corners") + "<br>on the studio floor · people stand on it"; }
     if (e.assetId === "cedarPost") { const d = cedarDims(e, pa); return "Cedar post " + fmtLen(d.S) + " × " + fmtLen(d.S) + " × " + fmtLen(d.H) + " high<br>square cut · stands on decks it's moved over"; }
     if (e.rink) {
@@ -9729,6 +9818,7 @@
   function planLabel(pa, e) {
     if (pa.assetId === "stageDeck") return { name: "Stage deck", dims: ftIn(pa.lengthFt) + " × " + ftIn(pa.widthFt) };
     if (e.platform) { const d = platformDims(e, pa); return { name: "Station platform", dims: ftIn(d.W) + " × " + ftIn(d.L) + (pa.columns === false ? "" : ", 4 pillars") }; }
+    if (pa.assetId === "stringLights") { const d = lightsDims(e, pa); return { name: "String lights", dims: ftIn(d.L) + " span, " + lightsBulbXs(d.L).length + " bulbs @ " + ftIn(Math.min(d.hA, d.hB)) + (d.hA !== d.hB ? "–" + ftIn(Math.max(d.hA, d.hB)) : "") }; }
     if (pa.assetId === "iceFloor") { const d = iceDims(e, pa); return { name: "Ice floor", dims: ftIn(d.L) + " × " + ftIn(d.W) + (d.R ? ", R " + ftIn(d.R) + " corners" : "") }; }
     if (pa.assetId === "cedarPost") { const d = cedarDims(e, pa); return { name: "Cedar post", dims: ftIn(d.S) + " sq × " + ftIn(d.H) }; }
     if (e.rink) { const d = rinkDims(e, pa); return { name: d.curve ? "Boards, curve" : "Boards", dims: (d.curve ? d.sweep + "° R " + ftIn(d.R) : ftIn(d.L)) + " × " + ftIn(d.H) }; }
@@ -9913,6 +10003,11 @@
               out.push('<line x1="' + f2(q0[0]) + '" y1="' + f2(q0[1]) + '" x2="' + f2(q1[0]) + '" y2="' + f2(q1[1]) + '" stroke="#8a6a3f" stroke-width="0.9"/>');
             }
           }
+          centroid = planW(g, 0, 0);
+        } else if (pa.assetId === "stringLights") {
+          const d = lightsDims(e, pa), a = planW(g, -d.L / 2, 0), b = planW(g, d.L / 2, 0), qa = P(a[0], a[1]), qb = P(b[0], b[1]);
+          out.push('<line x1="' + f2(qa[0]) + '" y1="' + f2(qa[1]) + '" x2="' + f2(qb[0]) + '" y2="' + f2(qb[1]) + '" stroke="#5a4a2a" stroke-width="0.6"/>');
+          lightsBulbXs(d.L).forEach(x => { const w = planW(g, x, 0), q = P(w[0], w[1]); out.push('<circle cx="' + f2(q[0]) + '" cy="' + f2(q[1]) + '" r="1" fill="#f2b33d"/>'); });
           centroid = planW(g, 0, 0);
         } else if (pa.assetId === "iceFloor") {
           out.push('<polygon points="' + pts(iceOutline(iceDims(e, pa)).map(v => planW(g, v[0], v[1]))) + '" fill="#e3f0f7" stroke="#7fa6bd" stroke-width="0.9"/>');
@@ -13617,6 +13712,9 @@
         if (fd.onDeck) fpRect(fp, -fd.L / 2, fd.L / 2, -fd.deckW / 2, fd.deckW / 2, 0x6f7a86, 0.85, 2, 0x2b3038);
         fpRect(fp, -fd.L / 2, fd.L / 2, zW, zW + Math.max(fd.D, 0.35), parseInt((pa.paint || FLAT_PAINTS[0][0]).slice(1), 16), 1, 4, 0x1d2124);
         flatPanels(fd.L).forEach(pn => fpPoly(fp, [[pn.c, zW + 0.35], [pn.c, zW + 2.6]], 0x8a6a3f, 3.5, false));
+      } else if (pa.assetId === "stringLights") {
+        const d = lightsDims(e, pa); fpPoly(fp, [[-d.L / 2, 0], [d.L / 2, 0]], 0x5a4a2a, 7, false);
+        lightsBulbXs(d.L).forEach(x => fpRect(fp, x - 0.12, x + 0.12, -0.12, 0.12, 0xf2b33d, 1, 7.5));
       } else if (pa.assetId === "iceFloor") {
         const ol = iceOutline(iceDims(e, pa)); fpShape(fp, ol, 0xdcebf4, 0.9, 1); fpPoly(fp, ol, 0x7fa6bd, 1.5, true);
       } else if (e.rink) {
@@ -13841,7 +13939,7 @@
   function collisionsFor(g) {
     const fp = footprintOf(g, COLL_TOL), lb = localBoxOfGroup(g);
     if (!fp || !lb) return { hard: [], fire: false, staff: false };
-    const hard = [], top = g.position.y + lb.max.y, meDeck = isDeckGroup(g), mePa = g.userData.kind === "placed" && getPlacedByUid(g.userData.uid), meRink = isRinkPa(mePa), meFlat = !!(mePa && (catalogEntry(mePa.assetId) || {}).flat);
+    const hard = [], top = g.position.y + lb.max.y, meDeck = isDeckGroup(g), mePa = g.userData.kind === "placed" && getPlacedByUid(g.userData.uid), meRink = isRinkPa(mePa), meFlat = !!(mePa && (catalogEntry(mePa.assetId) || {}).flat), meAir = !!(mePa && (catalogEntry(mePa.assetId) || {}).aerial);
     const s = config.studio, pl = config.pillar;
     let nearCol = false;
     if (pl) {
@@ -13878,7 +13976,8 @@
       const oe = pa && catalogEntry(pa.assetId);
       if (oe && oe.category === "person") return;            // people don't count as obstacles
       if (meRink && oe && oe.rink) return;
-      if (meFlat || (oe && oe.flat)) return;                   // flooring: pieces stand on it                     // boards butt boards; a curve's box is bigger than the curve
+      if (meFlat || (oe && oe.flat)) return;                   // flooring: pieces stand on it
+      if (meAir || (oe && oe.aerial)) return;                  // hung overhead (string lights): spans over and hangs off pieces                     // boards butt boards; a curve's box is bigger than the curve
       const otherDeck = isDeckGroup(o);
       if (otherDeck !== meDeck && (otherDeck || meDeck)) return;   // standing on / holding up a deck is fine
       const ofp = footprintOf(o, COLL_TOL), ob = localBoxOfGroup(o);
