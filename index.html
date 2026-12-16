@@ -2127,6 +2127,9 @@
       // or flown (pa.lengthFt / pa.heightFt / pa.chroma "green"|"blue" / pa.tiltDeg / pa.elevFt = lowest edge).
       { assetId: "chromaPanel", name: "Chroma screen", category: "set-wall", lengthFt: 8, widthFt: 1 / 12, heightFt: 8, settles: true,
         libSub: "any size · green or blue" },
+      // Cedar post: a square-cut vertical post, any section and height (pa.sizeFt / pa.heightFt); see buildCedarPost.
+      { assetId: "cedarPost", name: "Cedar post", category: "set-piece", lengthFt: 0.5, widthFt: 0.5, heightFt: 12, settles: true,
+        libSub: "6″ × 6″ × 12′ · any size" },
       // Ice rink dasher boards: 48" (to the top of the cap) by default, no glass; see buildDasherBoard.
       { assetId: "dasherStraight", name: "Dasher boards · straight", category: "ice-rink", rink: true, lengthFt: 8, widthFt: 0.375, heightFt: 4, settles: true,
         libSub: "any length · 48″ high" },
@@ -5640,6 +5643,52 @@
     for (let i = n; i >= 0; i--) out.push(P.at(i / n, -ov));
     return out;
   }
+  // Cedar post: square-cut, one box. Sides carry a canvas cedar grain (1' across x 4' up a tile, a few knots),
+  // the cut ends show growth rings. Each post starts the grain at its own spot so a row doesn't repeat.
+  const CEDAR_SIZES = [[4, "4″"], [6, "6″"], [8, "8″"], [10, "10″"], [12, "12″"]];   // nominal-is-actual inches
+  let cedarTex = null;
+  function cedarTextures() {
+    if (cedarTex) return cedarTex;
+    const side = document.createElement("canvas"); side.width = 128; side.height = 512;
+    let x = side.getContext("2d");
+    const grd = x.createLinearGradient(0, 0, 128, 0);
+    grd.addColorStop(0, "#9a5a35"); grd.addColorStop(0.35, "#b36d42"); grd.addColorStop(0.6, "#a5603a"); grd.addColorStop(1, "#b97549");
+    x.fillStyle = grd; x.fillRect(0, 0, 128, 512);
+    for (let k = 0; k < 26; k++) {                           // long wavy grain lines, light and dark
+      const gx = (k * 37) % 128 + (k % 3), dark = k % 4 !== 0;
+      x.strokeStyle = dark ? "rgba(70,30,12," + (0.12 + (k % 5) * 0.035) + ")" : "rgba(235,170,120,.14)";
+      x.lineWidth = 1 + (k % 3) * 0.7;
+      x.beginPath(); x.moveTo(gx, 0); x.bezierCurveTo(gx + 6 - (k % 7), 170, gx - 5 + (k % 5), 340, gx, 512); x.stroke();
+    }
+    [[40, 130, 7], [92, 360, 5], [20, 450, 4]].forEach(([kx, ky, r]) => {   // knots, with grain swirled round them
+      for (let i = 4; i >= 1; i--) { x.strokeStyle = "rgba(80,35,15," + (0.12 * i) + ")"; x.lineWidth = 1.2; x.beginPath(); x.ellipse(kx, ky, r * i * 0.55 + 2, r * i * 1.4 + 3, 0, 0, Math.PI * 2); x.stroke(); }
+      x.fillStyle = "#4a2412"; x.beginPath(); x.ellipse(kx, ky, r * 0.7, r, 0, 0, Math.PI * 2); x.fill();
+    });
+    const end = document.createElement("canvas"); end.width = end.height = 128;
+    x = end.getContext("2d"); x.fillStyle = "#b5774c"; x.fillRect(0, 0, 128, 128);
+    for (let r = 4; r < 100; r += 5 + (r % 3)) { x.strokeStyle = "rgba(110,50,20," + (0.18 + (r % 4) * 0.05) + ")"; x.lineWidth = 1.5; x.beginPath(); x.arc(70, 58, r, 0, Math.PI * 2); x.stroke(); }
+    x.fillStyle = "rgba(90,40,15,.35)"; x.fillRect(66, 0, 2, 58);              // a seasoning check
+    const mk = c => { const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
+    return cedarTex = { side: mk(side), end: mk(end), canvas: side };
+  }
+  function cedarDims(entry, pa) {
+    pa = pa || {};
+    return { S: clamp(+pa.sizeFt || entry.lengthFt || 0.5, 1 / 12, 4), H: clamp(+pa.heightFt || entry.heightFt || 12, 0.5, 40) };
+  }
+  function buildCedarPost(entry, pa) {
+    const d = cedarDims(entry, pa), ct = cedarTextures(), seed = ((pa && pa._uid) || 0) * 0.618;
+    const g = new THREE.Group(); g.userData.baseY = 0;
+    const sideMat = k => {                                   // per face: grain scaled to the real size, offset per post and face
+      const m = ct.side.clone(); m.needsUpdate = true;
+      m.repeat.set(d.S, d.H / 4); m.offset.set((seed + k * 0.29) % 1, (seed * 1.7 + k * 0.41) % 1);
+      return new THREE.MeshStandardMaterial({ map: m, roughness: 0.85 });
+    };
+    const endMap = ct.end.clone(); endMap.needsUpdate = true;
+    const endMat = new THREE.MeshStandardMaterial({ map: endMap, roughness: 0.9 });
+    const m = new THREE.Mesh(new THREE.BoxGeometry(d.S, d.H, d.S), [sideMat(0), sideMat(1), endMat, endMat, sideMat(2), sideMat(3)]);
+    m.position.y = d.H / 2; g.add(m);
+    return g;
+  }
   function buildSetFlat(entry, pa) {
     pa = pa || {};
     const fd = flatDims(entry, pa), L = fd.L, H = fd.H, D = fd.D;
@@ -6085,6 +6134,8 @@
       g = buildChromaPanel(entry, pa);
     } else if (entry.rink) {
       g = buildDasherBoard(entry, pa);
+    } else if (entry.assetId === "cedarPost") {
+      g = buildCedarPost(entry, pa);
     } else if (entry.assetId === "glassWall") {
       g = buildGlassWall(entry, pa);
     } else if (entry.assetId === "cornerPillar") {
@@ -6991,6 +7042,7 @@
       platformHTML(cur) + railingHTML(cur) + lowerPanelHTML(cur) +
       (selected.kind === "placed" && cur.assetId === "setFlat" ? flatWallHTML(cur) + grpHTML("paint", "Paint", escapeHtml(paintName(cur.paint)), paintHTML(cur), true) : "") +
       (selected.kind === "placed" && isRinkPa(cur) ? rinkHTML(cur) : "") +
+      (selected.kind === "placed" && cur.assetId === "cedarPost" ? cedarHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "chromaPanel" ? chromaHTML(cur) +
         grpHTML("place", "Height off floor", cur.elevFt == null || cur.elevFt === "" ? "on the floor" : fmtLen(+cur.elevFt), placementHTML(cur, true), true) : "") +
       (isPerson ? grpHTML("role", "Role", escapeHtml(cur.role ? cur.role.name || roleColorName(cur.role.color) : "Background"), roleHTML(cur), true) : "") +
@@ -7189,6 +7241,14 @@
       fieldHTML("chromaL", "Width", toDisplay(d.L)) + fieldHTML("chromaH", "Height", toDisplay(d.H)) + fieldHTML("chromaTilt", "Tilt back (°)", d.tilt, true) +
       '<div class="hint">' + fmtLen(d.T) + ' thick. Tilt 0° stands upright; 90° lies flat, for an overhead.</div>', true);
   }
+  function cedarHTML(pa) {
+    const d = cedarDims(catalogEntry("cedarPost"), pa), inch = Math.round(d.S * 12 * 100) / 100;
+    return grpHTML("cedar", "Post", fmtLen(d.S) + " × " + fmtLen(d.S) + " × " + fmtLen(d.H),
+      '<div class="rowSeg"><span id="cedarSzLbl">Section</span><div class="seg" role="group" aria-labelledby="cedarSzLbl">' +
+        CEDAR_SIZES.map(z => '<button data-cedarsz="' + z[0] + '" class="' + (inch === z[0] ? "active" : "") + '" aria-pressed="' + (inch === z[0]) + '">' + z[1] + '</button>').join("") + '</div></div>' +
+      fieldHTML("cedarS", "Square side", toDisplay(d.S)) + fieldHTML("cedarH", "Height", toDisplay(d.H)) +
+      '<div class="hint">Square-cut cedar, stood upright. The section buttons are the post\'s actual size on each side.</div>', true);
+  }
   function rinkHTML(pa) {
     const e = catalogEntry(pa.assetId), d = rinkDims(e, pa), arc = d.R * degToRad(d.sweep);
     const sws = (k, cur, label) => '<div class="field"><label>' + label + '</label></div><div class="roles" role="radiogroup" aria-label="' + label + '">' +
@@ -7248,6 +7308,11 @@
     if (ch) ch.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(ch.value) || 8)), 0.25, 100); }));
     if (ct) ct.addEventListener("change", () => redo(pa => { pa.tiltDeg = clamp(Math.round(parseFloat(ct.value) || 0), 0, 90); }));
     document.querySelectorAll("#inspectorBody .paintSw").forEach(b => b.addEventListener("click", () => redo(pa => { pa.paint = b.dataset.c; })));
+    // Cedar post
+    const cS = document.getElementById("cedarS"), cH = document.getElementById("cedarH");
+    if (cS) cS.addEventListener("change", () => redo(pa => { pa.sizeFt = clamp(Math.round(fromDisplay(parseFloat(cS.value) || 0.5) * 1000) / 1000, 1 / 12, 4); }));
+    if (cH) cH.addEventListener("change", () => redo(pa => { pa.heightFt = clamp(round2(fromDisplay(parseFloat(cH.value) || 12)), 0.5, 40); }));
+    document.querySelectorAll("#inspectorBody [data-cedarsz]").forEach(b => b.addEventListener("click", () => redo(pa => { pa.sizeFt = +b.dataset.cedarsz / 12; })));
     // Dasher boards
     const rL = document.getElementById("rinkL"), rH = document.getElementById("rinkH"), rR = document.getElementById("rinkR"), rS = document.getElementById("rinkSweep"), rB = document.getElementById("rinkBack");
     if (rL) rL.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(rL.value) || 8)), 0.5, 200); }));
@@ -7822,6 +7887,7 @@
       return "Deck " + fmtLen(d.W) + " across × " + fmtLen(d.L) + " along the track × " + fmtLen(PLATFORM.deckH) +
         (pa.columns === false ? "<br>no columns" : "<br>4 pillars " + fmtLen(PLATFORM.pillarH) + " (tops at " + fmtLen(PLATFORM.deckH + PLATFORM.pillarH) + ")");
     }
+    if (e.assetId === "cedarPost") { const d = cedarDims(e, pa); return "Cedar post " + fmtLen(d.S) + " × " + fmtLen(d.S) + " × " + fmtLen(d.H) + " high<br>square cut · stands on decks it's moved over"; }
     if (e.rink) {
       const d = rinkDims(e, pa);
       return (d.curve ? "Curve " + d.sweep + "° on a " + fmtLen(d.R) + " radius · " + fmtLen(round2(d.R * degToRad(d.sweep))) + " along the ice" : "Straight " + fmtLen(d.L)) +
@@ -9552,6 +9618,7 @@
   function planLabel(pa, e) {
     if (pa.assetId === "stageDeck") return { name: "Stage deck", dims: ftIn(pa.lengthFt) + " × " + ftIn(pa.widthFt) };
     if (e.platform) { const d = platformDims(e, pa); return { name: "Station platform", dims: ftIn(d.W) + " × " + ftIn(d.L) + (pa.columns === false ? "" : ", 4 pillars") }; }
+    if (pa.assetId === "cedarPost") { const d = cedarDims(e, pa); return { name: "Cedar post", dims: ftIn(d.S) + " sq × " + ftIn(d.H) }; }
     if (e.rink) { const d = rinkDims(e, pa); return { name: d.curve ? "Boards, curve" : "Boards", dims: (d.curve ? d.sweep + "° R " + ftIn(d.R) : ftIn(d.L)) + " × " + ftIn(d.H) }; }
     if (pa.assetId === "chromaPanel") { const d = chromaDims(e, pa); return { name: "Chroma " + CHROMA[d.key][1].toLowerCase(), dims: ftIn(d.L) + " × " + ftIn(d.H) + (pa.elevFt ? ", " + ftIn(+pa.elevFt) + " up" : "") }; }
     if (pa.assetId === "setFlat") { const fd = flatDims(e, pa); return { name: "Set wall", dims: ftIn(fd.L) + " × " + ftIn(fd.H) + (fd.onDeck ? " on deck" : " on floor") + " · " + paintName(pa.paint).toLowerCase() }; }
@@ -9755,7 +9822,7 @@
           centroid = planW(g, 0, 0);
         } else if (fp) {
           const veh = e.category === "vehicle" || pa.car || pa.assetId === "subwayCar" || e.nose;
-          out.push('<polygon points="' + pts(fp) + '" fill="' + (pa.assetId === "chromaPanel" ? CHROMA[chromaDims(e, pa).key][0] : veh ? "#dfe3e7" : pa.assetId === "stageDeck" ? "#eef0f2" : "#e6e2da") + '" stroke="#4b525a" stroke-width="0.9"/>');
+          out.push('<polygon points="' + pts(fp) + '" fill="' + (pa.assetId === "chromaPanel" ? CHROMA[chromaDims(e, pa).key][0] : pa.assetId === "cedarPost" ? "#a8653d" : veh ? "#dfe3e7" : pa.assetId === "stageDeck" ? "#eef0f2" : "#e6e2da") + '" stroke="#4b525a" stroke-width="0.9"/>');
           const lb = localBoxOfGroup(g);
           if (veh && lb) {                                     // nose marker: chevron at the front end
             const front = pa.assetId === "subwayCar" ? -1 : ((pa.car && pa.car.front) || (e.car && e.car.front) || -1);
