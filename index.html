@@ -12964,7 +12964,10 @@
     if (wall && !live && aim != null) { const f = pmManualFrame(wall, aim, dist, eye, fov); left = f.left; right = f.right; }
     const world = st.worldSame ? eye : st.world;
     const e = envCfg(), worldR = e.radius > 0 ? e.radius : 0, feat = live && worldR ? worldR : st.feat;
-    const g = { live, cam, wall, eye, dist, fov, aim, left, right, world, near: st.near, feat, worldR, elevated: world >= 25 && world > eye * 3 };
+    // "Nothing closer than" must sit well inside "main features" (the projection radius can be smaller than the
+    // near distance typed in the panel, which read as a contradiction to the image model).
+    const near = Math.min(st.near, Math.round(feat * 0.5));
+    const g = { live, cam, wall, eye, dist, fov, aim, left, right, world, near, feat, worldR, elevated: world >= 25 && world > eye * 3 };
     if (wall) {
       g.horizon = Math.max(0, Math.min(100, (eye - wall.bottom) / wall.H * 100));
       g.down = radToDeg(Math.atan2(eye - wall.bottom, dist));              // bottom edge, below the horizon
