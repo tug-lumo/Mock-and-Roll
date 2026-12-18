@@ -2134,6 +2134,9 @@
       // Gazebo: an 8-sided park gazebo on a standable deck, stairs on two sides, snow on the roof (see buildGazebo).
       { assetId: "gazebo", name: "Gazebo", category: "set-piece", lengthFt: 16, widthFt: 16, heightFt: 17,
         libSub: "8-sided · stand on the deck" },
+      // Market cabin: one Christmas-market hut, gable to the front, serving window, snow on the roof (see buildMarketCabin).
+      { assetId: "marketCabin", name: "Market cabin", category: "set-piece", lengthFt: 8, widthFt: 7, heightFt: 10.3, settles: true,
+        libSub: "Christmas market hut · any size" },
       // String lights: festoon bulbs every 1', hung with a natural sag between two heights (see buildStringLights).
       { assetId: "stringLights", name: "String lights", category: "set-piece", aerial: true, lengthFt: 20, widthFt: 0.2, heightFt: 11.5,
         libSub: "bulb every 1′ · any span" },
@@ -5952,6 +5955,83 @@
     });
     return g;
   }
+  // Market cabin: a Christmas-market hut from the winter-market plates. Gable end to the front (+Z), width along X,
+  // depth along Z. Board-clad walls on a low floor, a wide serving window with a counter and a shutter propped out as
+  // an awning, a warm-lit inside with shelves of goods, a snow-covered pitched roof, garland with mini lights up the
+  // front gable and over the window. pa.lengthFt (width), pa.widthFt (depth), pa.lit, pa.garland. Everything from
+  // the eaves up is a lid, so Plan looks into it with Open roofs.
+  const CABIN = { floor: 0.5, wallH: 7.5, t: 0.25, pitch: 0.7, overS: 0.8, overF: 1.1, snow: 0.25 };
+  function cabinDims(entry, pa) {
+    pa = pa || {};
+    return { W: clamp(+pa.lengthFt || entry.lengthFt || 8, 5, 20), D: clamp(+pa.widthFt || entry.widthFt || 7, 4, 16),
+      lit: pa.lit !== false, garland: pa.garland !== false };
+  }
+  function buildMarketCabin(entry, pa) {
+    const d = cabinDims(entry, pa), C = CABIN, g = new THREE.Group(); g.userData.baseY = 0;
+    const W = d.W, D = d.D, H = C.wallH, F = C.floor, t = C.t, rise = W / 2 * C.pitch, a = Math.atan(C.pitch);
+    const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x || 0, y || 0, z || 0); g.add(m); return m; };
+    const boards = (w, h) => { const m = gazeboTextures().planks.clone(); m.needsUpdate = true; m.repeat.set(w / 4, h / 4); return new THREE.MeshStandardMaterial({ map: m, color: 0xd29a62, roughness: 0.85 }); };
+    const trim = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.85 });
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf3f6fa, roughness: 0.95 });
+    const glow = (c, k) => new THREE.MeshStandardMaterial({ color: 0x3a2814, emissive: c, emissiveIntensity: d.lit ? k : 0, roughness: 0.8 });
+    // ---- floor and walls (front: counter wall, two jambs, header round the serving window) -------------
+    add(new THREE.BoxGeometry(W, F, D), trim, 0, F / 2, 0);
+    const wallH = H - F, cy = F + wallH / 2;
+    add(new THREE.BoxGeometry(W, wallH, t), boards(W, wallH), 0, cy, -D / 2 + t / 2);
+    [-1, 1].forEach(sx => add(new THREE.BoxGeometry(t, wallH, D - 2 * t), boards(D, wallH), sx * (W / 2 - t / 2), cy, 0));
+    const jamb = Math.min(1, W * 0.12), oL = W - 2 * jamb, cTop = 3.5, oTop = 6.5, zf = D / 2 - t / 2;
+    add(new THREE.BoxGeometry(W, cTop - F, t), boards(W, cTop - F), 0, (F + cTop) / 2, zf);
+    add(new THREE.BoxGeometry(W, H - oTop, t), boards(W, H - oTop), 0, (oTop + H) / 2, zf);
+    [-1, 1].forEach(sx => add(new THREE.BoxGeometry(jamb, oTop - cTop, t), boards(jamb, oTop - cTop), sx * (W / 2 - jamb / 2), (cTop + oTop) / 2, zf));
+    [-1, 1].forEach(sx => add(new THREE.BoxGeometry(0.14, H - F, 0.14), trim, sx * (W / 2 - 0.02), cy, D / 2 - 0.02));   // corner boards
+    add(new THREE.BoxGeometry(oL + 0.5, 0.15, 1.3), trim, 0, cTop + 0.075, D / 2 - 0.05);                               // counter
+    const flap = new THREE.Group(); flap.position.set(0, oTop + 0.05, D / 2); flap.rotation.x = degToRad(-12); g.add(flap);   // shutter propped out, tipped up
+    const fm = new THREE.Mesh(new THREE.BoxGeometry(oL + 0.3, 0.12, 1.7), boards(oL, 1.7)); fm.position.set(0, 0.06, 0.85); flap.add(fm);
+    // ---- inside: warm back wall, two shelves of goods, a light strip under the header -----------------
+    add(new THREE.BoxGeometry(W - 2 * t - 0.05, 3.4, 0.03), glow(0xffa04a, 0.35), 0, 5, -D / 2 + t + 0.02);
+    add(new THREE.BoxGeometry(oL - 0.2, 0.08, 0.3), glow(0xffd08a, 1.4), 0, oTop - 0.15, D / 2 - t - 0.25);
+    const cols = [0xb3262e, 0x2f6b3a, 0xe8dcc0, 0xc8902e], goods = cols.map(() => []);
+    [4.2, 5.4].forEach((y, si) => {
+      add(new THREE.BoxGeometry(W - 2 * t - 0.1, 0.08, 0.9), trim, 0, y, -D / 2 + t + 0.45);
+      for (let x = -W / 2 + t + 0.35, i = 0; x < W / 2 - t - 0.3; x += 0.42, i++) goods[(i * 3 + si) % 4].push([x, y + 0.04, -D / 2 + t + 0.45 + ((i % 3) - 1) * 0.18]);
+    });
+    const gb = new THREE.BoxGeometry(0.28, 0.36, 0.26); gb.translate(0, 0.18, 0);
+    goods.forEach((pts, i) => { if (pts.length) g.add(new THREE.Mesh(geoAtPoints(gb, pts), new THREE.MeshStandardMaterial({ color: cols[i], roughness: 0.7, emissive: cols[i], emissiveIntensity: d.lit ? 0.12 : 0 }))); });
+    // ---- roof: gables, two pitched panels, snow on each, a snow ridge ----------------------------------
+    const gab = new THREE.Shape(); gab.moveTo(-W / 2, 0); gab.lineTo(W / 2, 0); gab.lineTo(0, rise); gab.closePath();
+    const gabGeo = new THREE.ExtrudeGeometry(gab, { depth: t, bevelEnabled: false });
+    [D / 2 - t, -D / 2].forEach(z => add(gabGeo, boards(W, rise), 0, H, z));
+    const run = W / 2 + C.overS, Ls = run / Math.cos(a), Lz = D + 2 * C.overF, rt = 0.22;
+    [-1, 1].forEach(sx => {
+      const nx = sx * Math.sin(a), ny = Math.cos(a), cx = sx * run / 2, cyR = H + rise - run / 2 * C.pitch;
+      const pnl = add(new THREE.BoxGeometry(Ls, rt, Lz), trim, cx + nx * rt / 2, cyR + ny * rt / 2, 0); pnl.rotation.z = -sx * a;
+      const sn = add(new THREE.BoxGeometry(Ls * 0.97, C.snow, Lz - 0.1), snowMat, cx + nx * (rt + C.snow / 2) - sx * 0.04, cyR + ny * (rt + C.snow / 2), 0); sn.rotation.z = -sx * a;
+    });
+    const ridge = add(new THREE.BoxGeometry(0.5, 0.5, Lz - 0.1), snowMat, 0, H + rise + rt / Math.cos(a) + 0.08, 0); ridge.rotation.z = Math.PI / 4;
+    // ---- decoration: garland with mini lights up the front gable and over the window -----------------
+    if (d.garland) {
+      const green = new THREE.MeshStandardMaterial({ color: 0x24502c, roughness: 1 }), bulbs = [], zr = D / 2 + C.overF - 0.1;
+      const runs = [[[-run, H - C.overS * C.pitch - 0.15, zr], [0, H + rise - 0.1, zr]], [[0, H + rise - 0.1, zr], [run, H - C.overS * C.pitch - 0.15, zr]],
+                    [[-oL / 2 - 0.2, oTop + 0.15, D / 2 + 0.08], [oL / 2 + 0.2, oTop + 0.15, D / 2 + 0.08]]];
+      runs.forEach(([p0, p1], ri) => {
+        const L = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), n = Math.max(4, Math.round(L * 2)), pts = [];
+        for (let j = 0; j <= n; j++) { const u = j / n, sag = ri === 2 ? 0.25 * Math.sin(Math.PI * ((u * 3) % 1)) : 0.06 * Math.sin(Math.PI * ((u * 4) % 1)); pts.push(new THREE.Vector3(p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u - sag, p0[2])); }
+        g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), n * 2, 0.1, 5, false), green));
+        for (let j = 0; j < n; j++) { const q = pts[j].clone().lerp(pts[j + 1], 0.5); bulbs.push([q.x, q.y - 0.08, q.z + 0.1]); }
+      });
+      g.add(new THREE.Mesh(geoAtPoints(new THREE.SphereGeometry(0.055, 6, 4), bulbs), d.lit
+        ? new THREE.MeshStandardMaterial({ color: 0xfff1d0, emissive: 0xffb75e, emissiveIntensity: 1.7, roughness: 0.3 })
+        : new THREE.MeshStandardMaterial({ color: 0xd9d4c8, roughness: 0.2, transparent: true, opacity: 0.8 })));
+    }
+    // Lid: the gables, roof, snow and the gable garland (all above the header).
+    g.updateMatrixWorld(true);
+    g.traverse(n => {
+      if (!n.isMesh || !n.geometry) return;
+      if (!n.geometry.boundingBox) n.geometry.computeBoundingBox();
+      if (n.geometry.boundingBox.clone().applyMatrix4(n.matrixWorld).min.y >= H - C.overS * C.pitch - 0.6) { markLid(n); g.userData.hasLid = true; }
+    });
+    return g;
+  }
   // Plan shapes in own frame: deck octagon, stair rectangles, post squares, roof octagon.
   function gazeboPlan(d) {
     const st = gazeboStair(d);
@@ -6476,6 +6556,8 @@
       g = buildStringLights(entry, pa);
     } else if (entry.assetId === "gazebo") {
       g = buildGazebo(entry, pa);
+    } else if (entry.assetId === "marketCabin") {
+      g = buildMarketCabin(entry, pa);
     } else if (entry.assetId === "cedarPost") {
       g = buildCedarPost(entry, pa);
     } else if (entry.assetId === "glassWall") {
@@ -7388,6 +7470,7 @@
       (selected.kind === "placed" && cur.assetId === "iceFloor" ? iceHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "stringLights" ? lightsHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "gazebo" ? gazeboHTML(cur) : "") +
+      (selected.kind === "placed" && cur.assetId === "marketCabin" ? cabinHTML(cur) : "") +
       (selected.kind === "placed" && cur.assetId === "chromaPanel" ? chromaHTML(cur) +
         grpHTML("place", "Height off floor", cur.elevFt == null || cur.elevFt === "" ? "on the floor" : fmtLen(+cur.elevFt), placementHTML(cur, true), true) : "") +
       (isPerson ? grpHTML("role", "Role", escapeHtml(cur.role ? cur.role.name || roleColorName(cur.role.color) : "Background"), roleHTML(cur), true) : "") +
@@ -7604,6 +7687,14 @@
       '<div class="inl" style="margin:6px 0"><button id="lightsHang" class="ghost">Hang between nearest posts</button></div>' +
       '<div class="hint">A bulb every ' + fmtLen(1) + ': a longer span adds bulbs, the bulbs stay the same size. Natural sag is about 3½% of the span. Hang between nearest posts snaps the ends to the two cedar posts closest to them, 3″ under their tops.</div>', true);
   }
+  function cabinHTML(pa) {
+    const d = cabinDims(catalogEntry("marketCabin"), pa);
+    return grpHTML("cabin", "Cabin", fmtLen(d.W) + " × " + fmtLen(d.D),
+      fieldHTML("cbW", "Width", toDisplay(d.W)) + fieldHTML("cbD", "Depth", toDisplay(d.D)) +
+      '<label class="setToggle"><input type="checkbox" id="cbLit" ' + (d.lit ? "checked" : "") + '><span>Lit inside</span></label>' +
+      '<label class="setToggle"><input type="checkbox" id="cbGarland" ' + (d.garland ? "checked" : "") + '><span>Garland and lights</span></label>' +
+      '<div class="hint">The serving window faces the front (the gable end). Walls are 7′ 6″ to the eaves; the roof lifts off in Plan (Open roofs).</div>', true);
+  }
   function gazeboHTML(pa) {
     const d = gazeboDims(catalogEntry("gazebo"), pa);
     return grpHTML("gazebo", "Gazebo", fmtLen(d.W) + " across · deck " + fmtLen(d.deck),
@@ -7698,6 +7789,12 @@
     if (lSA) lSA.addEventListener("click", () => redo(pa => { delete pa.sagFt; }));
     if (lLit) lLit.addEventListener("change", () => redo(pa => { pa.lit = lLit.checked; }));
     if (lH) lH.addEventListener("click", () => { let ok = false; redo(pa => { ok = hangLightsOnPosts(pa); }); toast(ok ? "Hung between the two nearest cedar posts" : "Needs two cedar posts at least 2′ apart"); });
+    // Market cabin
+    const cbW = document.getElementById("cbW"), cbD = document.getElementById("cbD"), cbL = document.getElementById("cbLit"), cbG = document.getElementById("cbGarland");
+    if (cbW) cbW.addEventListener("change", () => redo(pa => { pa.lengthFt = clamp(round2(fromDisplay(parseFloat(cbW.value) || 8)), 5, 20); }));
+    if (cbD) cbD.addEventListener("change", () => redo(pa => { pa.widthFt = clamp(round2(fromDisplay(parseFloat(cbD.value) || 7)), 4, 16); }));
+    if (cbL) cbL.addEventListener("change", () => redo(pa => { pa.lit = cbL.checked; }));
+    if (cbG) cbG.addEventListener("change", () => redo(pa => { pa.garland = cbG.checked; }));
     // Gazebo
     const gW = document.getElementById("gzW"), gD = document.getElementById("gzDeck"), gE = document.getElementById("gzEave");
     if (gW) gW.addEventListener("change", () => redo(pa => { pa.sizeFt = clamp(round2(fromDisplay(parseFloat(gW.value) || 16)), 8, 40); }));
@@ -8291,6 +8388,7 @@
       return "Deck " + fmtLen(d.W) + " across × " + fmtLen(d.L) + " along the track × " + fmtLen(PLATFORM.deckH) +
         (pa.columns === false ? "<br>no columns" : "<br>4 pillars " + fmtLen(PLATFORM.pillarH) + " (tops at " + fmtLen(PLATFORM.deckH + PLATFORM.pillarH) + ")");
     }
+    if (e.assetId === "marketCabin") { const d = cabinDims(e, pa); return "Market cabin " + fmtLen(d.W) + " wide × " + fmtLen(d.D) + " deep · eaves " + fmtLen(CABIN.wallH) + ", ridge " + fmtLen(round2(CABIN.wallH + d.W / 2 * CABIN.pitch)) + "<br>serving window to the front · roof lifts off in Plan"; }
     if (e.assetId === "gazebo") { const d = gazeboDims(e, pa); return "Gazebo " + fmtLen(d.W) + " across, 8-sided · deck " + fmtLen(d.deck) + " (" + d.nRis + " risers) · clear " + fmtLen(d.eave) + "<br>stairs " + (d.adjacent ? "front + side" : "front + back") + " · stand on the deck and stairs · roof lifts off in Plan"; }
     if (e.assetId === "stringLights") { const d = lightsDims(e, pa); return "String lights " + fmtLen(d.L) + " span · " + lightsBulbXs(d.L).length + " bulbs, 1′ apart<br>ends at " + fmtLen(d.hA) + " / " + fmtLen(d.hB) + " · sags " + fmtLen(d.sag) + (d.lit ? "" : " · off"); }
     if (e.assetId === "iceFloor") { const d = iceDims(e, pa); return "Ice " + fmtLen(d.L) + " × " + fmtLen(d.W) + " × 1″" + (d.R ? " · " + fmtLen(d.R) + " corners" : " · square corners") + "<br>on the studio floor · people stand on it"; }
@@ -10025,6 +10123,7 @@
   function planLabel(pa, e) {
     if (pa.assetId === "stageDeck") return { name: "Stage deck", dims: ftIn(pa.lengthFt) + " × " + ftIn(pa.widthFt) };
     if (e.platform) { const d = platformDims(e, pa); return { name: "Station platform", dims: ftIn(d.W) + " × " + ftIn(d.L) + (pa.columns === false ? "" : ", 4 pillars") }; }
+    if (pa.assetId === "marketCabin") { const d = cabinDims(e, pa); return { name: "Market cabin", dims: ftIn(d.W) + " × " + ftIn(d.D) }; }
     if (pa.assetId === "gazebo") { const d = gazeboDims(e, pa); return { name: "Gazebo", dims: ftIn(d.W) + " across, deck " + ftIn(d.deck) }; }
     if (pa.assetId === "stringLights") { const d = lightsDims(e, pa); return { name: "String lights", dims: ftIn(d.L) + " span, " + lightsBulbXs(d.L).length + " bulbs @ " + ftIn(Math.min(d.hA, d.hB)) + (d.hA !== d.hB ? "–" + ftIn(Math.max(d.hA, d.hB)) : "") }; }
     if (pa.assetId === "iceFloor") { const d = iceDims(e, pa); return { name: "Ice floor", dims: ftIn(d.L) + " × " + ftIn(d.W) + (d.R ? ", R " + ftIn(d.R) + " corners" : "") }; }
